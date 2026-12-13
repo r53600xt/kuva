@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kuva"
-version = "0.3.0"
+version = "0.3.1"
 description = "Personal reverse image search: a polite crawler plus a local CLIP index"
 readme = "README.md"
 requires-python = ">=3.10"

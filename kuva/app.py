@@ -37,7 +37,7 @@ class Kuva:
         self.crawl_task: asyncio.Task | None = None
 
     def query_from(self, image_bytes: bytes | None, words: str | None):
-        vector, phash, im = None, None, None
+        vector, text_vector, phash, im = None, None, None, None
         if image_bytes:
             try:
                 im = Image.open(io.BytesIO(image_bytes))
@@ -46,9 +46,9 @@ class Kuva:
                 raise HTTPException(400, "That file isn't an image Kuva can read.")
             vector = self.embedder.embed_images([im])[0]
             phash = perceptual_hash(im)
-        elif words:
-            vector = self.embedder.embed_text(words)
-        return vector, phash, im
+        if words:
+            text_vector = self.embedder.embed_text(words)
+        return vector, text_vector, phash, im
 
 
 class CrawlRequest(BaseModel):
@@ -88,25 +88,28 @@ def create_app(kuva: Kuva) -> FastAPI:
         limit: str = Form(""),
         similar_only: bool = Form(False),
         offset: int = Form(0),
+        image_weight: float = Form(50),
         page_size: int = Form(200),
     ):
         data = await image.read() if image and image.filename else None
-        vector, phash, im = await asyncio.to_thread(kuva.query_from, data, words.strip() or None)
+        vector, text_vector, phash, im = await asyncio.to_thread(kuva.query_from, data, words.strip() or None)
+        weight = min(100.0, max(0.0, image_weight)) / 100
         q = Query(
-            vector=vector, phash=phash, keyword=keyword.strip() or None,
+            vector=vector, text_vector=text_vector, image_weight=weight, phash=phash,
+            keyword=keyword.strip() or None,
             date_from=date_from or None, date_to=date_to or None,
             include_undated=include_undated, limit=int(limit) if limit.strip().isdigit() and int(limit) > 0 else None,
-            min_similarity=kuva.settings.similarity_threshold if (similar_only and data) else 0.0,
+            min_similarity=kuva.settings.similarity_threshold if similar_only else 0.0,
         )
         page_size = max(1, min(page_size, 200))
         results, total = await asyncio.to_thread(kuva.index.search_page, q, max(0, offset), page_size)
         out = {"count": len(results), "total": total, "offset": offset, "page_size": page_size,
                "indexed": kuva.db.count(), "results": [r.to_dict() for r in results]}
-        if vector is None:
+        if vector is None and text_vector is None:
             return out  # browsing or filtering only: keep the last hunt target
         # Remember the query so "hunt for more" can use it as the crawl target.
         pending_target.clear()
-        pending_target.update(vector=vector, phash=phash, image=im, words=words.strip() or None,
+        pending_target.update(vector=vector, text_vector=text_vector, image_weight=weight, phash=phash, image=im, words=words.strip() or None,
                               keyword=keyword.strip() or None, date_from=date_from or None,
                               date_to=date_to or None)
         return out
@@ -118,12 +121,15 @@ def create_app(kuva: Kuva) -> FastAPI:
         seeds = [s.strip() for s in req.seeds if s.strip()]
         seeds = [s if s.startswith(("http://", "https://")) else "https://" + s for s in seeds]
         auto = not seeds
-        if auto and not (use_last_search and pending_target.get("vector") is not None):
+        has_target = pending_target.get("vector") is not None or pending_target.get("text_vector") is not None
+        if auto and not (use_last_search and has_target):
             raise HTTPException(400, "Give start addresses, or run a search first and tick "
                                      "'Hunt for my last search image' so Kuva can pick start points itself.")
         target = None
-        if use_last_search and pending_target.get("vector") is not None:
-            target = Target(vector=pending_target["vector"], phash=pending_target.get("phash"),
+        if use_last_search and has_target:
+            target = Target(vector=pending_target.get("vector"), phash=pending_target.get("phash"),
+                            text_vector=pending_target.get("text_vector"),
+                            image_weight=pending_target.get("image_weight", 0.5),
                             threshold=kuva.settings.similarity_threshold,
                             exact_distance=kuva.settings.exact_hash_distance)
         job = CrawlJob(seeds=seeds, max_pages=req.max_pages, max_hours=req.max_hours,

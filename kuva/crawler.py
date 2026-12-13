@@ -26,6 +26,7 @@ from .db import Database
 from .dates import parse_date
 from .embed import Embedder
 from .extract import parse_page
+from .search import blend
 from .storage import ThumbStore, enforce_cap, hash_distance, perceptual_hash
 from .wayback import (ARCHIVE_BACKOFF_S, ARCHIVE_DELAY_S, ARCHIVE_HOST, archived_url, cdx_query_url,
                       is_archive_url, parse_archive_url, parse_cdx)
@@ -37,9 +38,11 @@ Image.MAX_IMAGE_PIXELS = 80_000_000
 
 @dataclass
 class Target:
-    vector: np.ndarray | None = None
+    vector: np.ndarray | None = None        # the picture
     phash: str | None = None
     threshold: float = 0.8
+    text_vector: np.ndarray | None = None   # the words, if any
+    image_weight: float = 0.5
     exact_distance: int = 8
 
 
@@ -240,7 +243,10 @@ class Crawler:
             t = job.target
             if t and img_id:
                 exact = bool(t.phash) and hash_distance(t.phash, phash) <= t.exact_distance
-                sim = float(vec @ t.vector) if t.vector is not None else 0.0
+                sim = blend(float(vec @ t.vector) if t.vector is not None else None,
+                            float(vec @ t.text_vector) if t.text_vector is not None else None,
+                            t.image_weight)
+                sim = float(sim) if sim is not None else 0.0
                 if exact or sim >= t.threshold:
                     self.status.matches += 1
                     self.status.match_ids.append(img_id)

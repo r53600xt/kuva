@@ -11,9 +11,29 @@ from .db import Database
 from .storage import hash_distance
 
 
+# CLIP scores words against pictures on a lower scale than pictures against pictures
+# (a good word match is about 0.3, a similar picture about 0.8). Scaling word scores up
+# lets the two be blended fairly.
+TEXT_SCALE = 2.6
+
+
+def blend(image_sims, text_sims, image_weight: float):
+    """Combine picture and word similarity. Either may be None."""
+    if text_sims is not None:
+        text_sims = np.minimum(1.0, np.asarray(text_sims) * TEXT_SCALE)
+    if image_sims is None:
+        return text_sims
+    if text_sims is None:
+        return image_sims
+    w = min(1.0, max(0.0, image_weight))
+    return w * np.asarray(image_sims) + (1 - w) * text_sims
+
+
 @dataclass
 class Query:
-    vector: np.ndarray | None = None     # CLIP fingerprint of the query image or words
+    vector: np.ndarray | None = None     # CLIP fingerprint of the query image
+    text_vector: np.ndarray | None = None  # CLIP fingerprint of the query words
+    image_weight: float = 0.5            # 1 = only the picture counts, 0 = only the words
     phash: str | None = None             # perceptual hash of the query image
     keyword: str | None = None           # matched against alt text and page title
     date_from: str | None = None         # ISO date, inclusive
@@ -81,14 +101,19 @@ class SearchIndex:
             allowed = self.db.filter_ids(words, q.date_from, q.date_to, q.include_undated)
             mask &= np.isin(ids, allowed)
 
-        sims = mat @ q.vector.astype(np.float32) if q.vector is not None else np.zeros(len(ids), np.float32)
+        ranked = q.vector is not None or q.text_vector is not None
+        sims = blend(mat @ q.vector.astype(np.float32) if q.vector is not None else None,
+                     mat @ q.text_vector.astype(np.float32) if q.text_vector is not None else None,
+                     q.image_weight)
+        if sims is None:
+            sims = np.zeros(len(ids), np.float32)
         exact = np.zeros(len(ids), dtype=bool)
         if q.phash:
             exact = np.array([hash_distance(q.phash, h) <= self.exact_distance for h in hashes])
-        if q.vector is not None and q.min_similarity > 0:
+        if ranked and q.min_similarity > 0:
             mask &= exact | (sims >= q.min_similarity)
 
-        if q.vector is not None or q.phash:
+        if ranked or q.phash:
             # Exact copies first, then by similarity.
             order = np.argsort(-(sims + exact.astype(np.float32) * 10.0), kind="stable")
         else:
@@ -108,7 +133,7 @@ class SearchIndex:
             out.append(Result(
                 id=row.id, url=row.url, page_url=row.page_url, page_title=row.page_title,
                 alt=row.alt, thumb=row.thumb_path,
-                similarity=round(float(sims[i]), 4) if q.vector is not None else None,
+                similarity=round(float(sims[i]), 4) if ranked else None,
                 exact=bool(exact[i]), published=row.published, date_source=row.date_source,
                 width=row.width, height=row.height,
             ))

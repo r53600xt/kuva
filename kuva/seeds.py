@@ -247,7 +247,10 @@ async def find_start_points(
     sp = StartPoints()
     if image is not None:
         sp.description = await asyncio.to_thread(describe, embedder, image)
-    terms = [t for t in [keyword, words] if t] or sp.description[:2]
+    # Your own words lead; with an image, its top description is added for context.
+    terms = [t for t in [keyword, words] if t]
+    if image is not None:
+        terms += [d for d in sp.description[: (1 if terms else 2)] if d not in terms]
     query = " ".join(terms)
     key = settings.serpapi_key
 

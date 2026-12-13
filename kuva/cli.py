@@ -34,6 +34,8 @@ def main(argv: list[str] | None = None) -> None:
     h.add_argument("image", nargs="?", help="image file to look for")
     h.add_argument("--words", default=None, help="describe what to look for (when there is no image)")
     h.add_argument("--keyword", default=None)
+    h.add_argument("--image-weight", type=float, default=50,
+                   help="with both an image and --words: 100 = only the picture counts, 0 = only the words")
     h.add_argument("--from", dest="date_from", default=None, help="posted online from, YYYY-MM-DD")
     h.add_argument("--to", dest="date_to", default=None, help="posted online to, YYYY-MM-DD")
     h.add_argument("--start", nargs="*", default=[], help="start addresses (default: choose automatically)")
@@ -113,11 +115,12 @@ async def _hunt(kuva, args) -> None:
     if not args.image and not args.words:
         raise SystemExit("Give an image file or --words.")
     image = Image.open(args.image) if args.image else None
+    vector = phash = text_vector = None
     if image is not None:
         image.load()
         vector, phash = kuva.embedder.embed_images([image])[0], perceptual_hash(image)
-    else:
-        vector, phash = kuva.embedder.embed_text(args.words), None
+    if args.words:
+        text_vector = kuva.embedder.embed_text(args.words)
     seeds = [x if x.startswith(("http://", "https://")) else "https://" + x for x in args.start]
     info = None
     if not seeds:
@@ -138,7 +141,8 @@ async def _hunt(kuva, args) -> None:
     job = CrawlJob(seeds=seeds, max_pages=args.max_pages, max_hours=args.hours, max_depth=args.depth,
                    follow_other_sites=args.other_sites, max_results=args.max_results,
                    max_disk_mb=args.max_disk_mb, start_info=info,
-                   target=Target(vector=vector, phash=phash, threshold=s.similarity_threshold,
+                   target=Target(vector=vector, phash=phash, text_vector=text_vector,
+                                 image_weight=args.image_weight / 100, threshold=s.similarity_threshold,
                                  exact_distance=s.exact_hash_distance),
                    use_wayback=args.wayback, wayback_from=args.date_from, wayback_to=args.date_to)
     task = asyncio.create_task(kuva.crawler.run(job))
