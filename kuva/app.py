@@ -155,11 +155,12 @@ def create_app(kuva: Kuva) -> FastAPI:
                 kuva.crawler.status = CrawlStatus(state="failed", stop_reason=f"Finding start points failed: {e}")
                 return
             info = {"description": sp.description, "counts": sp.counts(), "notes": sp.notes}
-            if not sp.urls:
+            if not sp.urls and not sp.direct:
                 kuva.crawler.status = CrawlStatus(state="failed", stop_reason="No start points found.",
                                                   start_info=info)
                 return
             job.seeds = sp.urls
+            job.direct = sp.direct
             job.start_info = info
             await kuva.crawler.run(job)
 

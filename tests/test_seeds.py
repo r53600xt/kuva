@@ -48,9 +48,25 @@ def fake_apis(calls):
         if url.host == "api.mojeek.com":
             assert url.params["since"] == "20100101"
             return httpx.Response(200, json={"response": {"results": [{"url": "https://m.example/x"}]}})
+        if url.host == "www.flickr.com" and url.path.startswith("/services/feeds"):
+            return httpx.Response(200, json={"items": [
+                {"link": "https://www.flickr.com/photos/f/5/", "title": "barn",
+                 "media": {"m": "https://live.staticflickr.com/1/5_abc_m.jpg"}, "published": "2019-04-01T10:00:00Z"}]})
         if url.host == "www.flickr.com":
             assert url.params["min_upload_date"] == "2010-01-01"
-            return httpx.Response(200, json={"stat": "ok", "photos": {"photo": [{"owner": "o1", "id": "9"}]}})
+            assert "url_l" in url.params["extras"]
+            return httpx.Response(200, json={"stat": "ok", "photos": {"photo": [
+                {"owner": "o1", "id": "9", "url_l": "https://live.staticflickr.com/9_l.jpg", "dateupload": "1400000000"}]}})
+        if url.host == "api.tumblr.com":
+            assert url.params["api_key"] == "tk"
+            if url.params.get("before"):
+                return httpx.Response(200, json={"response": []})
+            return httpx.Response(200, json={"response": [
+                {"blog_name": "oldcars", "post_url": "https://oldcars.tumblr.com/post/1", "timestamp": 1500000000,
+                 "photos": [{"original_size": {"url": "https://64.media.tumblr.com/a/s1280/1.jpg"}}]},
+                {"blog_name": "oldcars", "post_url": "https://oldcars.tumblr.com/post/2", "timestamp": 1300000000,
+                 "content": [{"type": "image", "media": [{"url": "https://64.media.tumblr.com/b/small.jpg", "width": 100},
+                                                        {"url": "https://64.media.tumblr.com/b/big.jpg", "width": 1280}]}]}]})
         return httpx.Response(404)
     return httpx.MockTransport(handler)
 
@@ -60,11 +76,21 @@ async def test_start_points_from_all_sources():
     im = Image.open(io.BytesIO(make_image()))
     sp = await find_start_points(
         embedder=HashEmbedder(), settings=Settings(serpapi_key="k", brave_key="bk", mojeek_key="mk",
-                                                    flickr_key="fk"),
+                                                    flickr_key="fk", tumblr_key="tk"),
         image=im, words=None, keyword="circle", date_from="2010-01-01", date_to=None, transport=fake_apis(calls))
     assert sp.urls[0] == "https://c.example/same"  # exact matches first
     assert sp.counts() == {"Google Lens": 3, "Google Images": 1, "Brave Search": 2, "Mojeek": 1, "Flickr": 1,
-                           "Openverse": 1, "Wikimedia Commons": 1, "Internet Archive": 1, "Marginalia": 1}
+                           "Tumblr": 3, "Openverse": 1, "Wikimedia Commons": 1, "Internet Archive": 1,
+                           "Marginalia": 1}
+    # Flickr pages are off limits to crawlers, so Flickr comes back as pictures with their pages.
+    assert not any("flickr.com" in u for u in sp.urls)
+    flickr = {d.image_url: d for d in sp.direct}
+    assert flickr["https://live.staticflickr.com/9_l.jpg"].published == "2014-05-13"
+    assert flickr["https://live.staticflickr.com/1.jpg"].page_url == "https://www.flickr.com/photos/a/1/"
+    # Tumblr: pictures from matching posts, plus the blog's feed to crawl further.
+    assert "https://oldcars.tumblr.com/rss" in sp.urls
+    assert "https://64.media.tumblr.com/b/big.jpg" in flickr
+    assert flickr["https://64.media.tumblr.com/a/s1280/1.jpg"].published == "2017-07-14"
     assert "https://commons.wikimedia.org/wiki/File%3ARed_circle.jpg" in sp.urls
     assert "https://archive.org/details/old-photos" in sp.urls
     assert len(sp.description) == 4 and not sp.notes
@@ -75,10 +101,14 @@ async def test_without_key_uses_free_source_and_says_so():
     sp = await find_start_points(
         embedder=HashEmbedder(), settings=Settings(), image=None, words="red barn", keyword=None,
         date_from=None, date_to=None, transport=fake_apis(calls))
-    assert sp.counts() == {"Openverse": 1, "Wikimedia Commons": 1, "Internet Archive": 1, "Marginalia": 1}
-    assert any("SerpApi" in n for n in sp.notes)
-    assert all(c.url.host not in ("serpapi.com", "api.search.brave.com", "api.mojeek.com", "www.flickr.com")
+    assert sp.counts() == {"Flickr feed": 1, "Openverse": 1, "Wikimedia Commons": 1, "Internet Archive": 1,
+                           "Marginalia": 1}
+    assert any("SerpApi" in n and "Tumblr" in n for n in sp.notes)
+    assert all(c.url.host not in ("serpapi.com", "api.search.brave.com", "api.mojeek.com", "api.tumblr.com")
                for c in calls)
+    assert not any(c.url.path == "/services/rest/" for c in calls)
+    feed = [d for d in sp.direct if d.source == "Flickr feed"][0]
+    assert feed.image_url == "https://live.staticflickr.com/1/5_abc_b.jpg" and feed.published == "2019-04-01"
 
 
 async def test_a_failing_source_does_not_stop_the_others():

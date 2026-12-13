@@ -13,13 +13,16 @@ from __future__ import annotations
 
 import asyncio
 import io
+import re
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from urllib.parse import quote, urlparse
 
 import httpx
 import numpy as np
 from PIL import Image
+
+from .dates import parse_date
 
 SERPAPI_SEARCH = "https://serpapi.com/search"
 SERPAPI_UPLOAD = "https://serpapi.com/image"
@@ -31,6 +34,8 @@ BRAVE_IMAGES = "https://api.search.brave.com/res/v1/images/search"
 BRAVE_WEB = "https://api.search.brave.com/res/v1/web/search"
 MOJEEK_API = "https://api.mojeek.com/search"
 FLICKR_API = "https://www.flickr.com/services/rest/"
+FLICKR_FEED = "https://www.flickr.com/services/feeds/photos_public.gne"
+TUMBLR_TAGGED = "https://api.tumblr.com/v2/tagged"
 UPLOAD_LIMIT = 500_000  # SerpApi's image upload limit in bytes
 
 CONCEPTS = """
@@ -73,11 +78,32 @@ def describe(embedder, image: Image.Image, top: int = 4) -> list[str]:
 
 
 @dataclass
+class DirectImage:
+    """An image a source handed over directly, with the page it belongs to.
+
+    Used for sites such as Flickr whose robots.txt keeps crawlers off their pages: the
+    official API or feed gives the picture and its upload date, and Kuva links the page.
+    """
+    image_url: str
+    page_url: str
+    title: str | None = None
+    published: str | None = None  # ISO date the picture was posted
+    source: str = ""
+
+
+@dataclass
 class StartPoints:
     description: list[str] = field(default_factory=list)
     urls: list[str] = field(default_factory=list)
     reasons: dict[str, str] = field(default_factory=dict)  # url -> why it was chosen
     notes: list[str] = field(default_factory=list)          # problems worth telling the user
+    direct: list[DirectImage] = field(default_factory=list)  # images handed over by a source
+
+    def add_direct(self, item: DirectImage, reason: str) -> None:
+        if item.image_url.startswith(("http://", "https://")) and item.image_url not in self._direct_seen:
+            self._direct_seen.add(item.image_url)
+            item.source = reason
+            self.direct.append(item)
 
     def add(self, url: str | None, reason: str) -> None:
         if not url or not url.startswith(("http://", "https://")) or url in self.reasons:
@@ -87,9 +113,12 @@ class StartPoints:
 
     def counts(self) -> dict[str, int]:
         out: dict[str, int] = {}
-        for r in self.reasons.values():
+        for r in list(self.reasons.values()) + [d.source for d in self.direct]:
             out[r] = out.get(r, 0) + 1
         return out
+
+    def __post_init__(self) -> None:
+        self._direct_seen: set[str] = set()
 
 
 def _jpeg_under_limit(image: Image.Image, limit: int = UPLOAD_LIMIT) -> bytes:
@@ -154,16 +183,30 @@ async def commons_pages(client: httpx.AsyncClient, query: str, limit: int = 50) 
     return [f"https://commons.wikimedia.org/wiki/{quote(h['title'].replace(' ', '_'))}" for h in hits]
 
 
-async def openverse_pages(client: httpx.AsyncClient, query: str, pages: int = 3) -> list[str]:
-    """Openverse: openly licensed images from Flickr, Wikimedia, museums and more. No key."""
-    out: list[str] = []
+def _is_flickr(url: str | None) -> bool:
+    host = urlparse(url or "").netloc.lower()
+    return host == "flickr.com" or host.endswith(".flickr.com")
+
+
+async def openverse_pages(client: httpx.AsyncClient, query: str, pages: int = 3) -> list:
+    """Openverse: openly licensed images from Flickr, Wikimedia, museums and more. No key.
+
+    Flickr's robots.txt keeps crawlers off its pages, so Flickr results come back as the
+    picture itself (a DirectImage) instead of a page to crawl.
+    """
+    out: list = []
     for page in range(1, pages + 1):
         r = await client.get(OPENVERSE_API, params={"q": query, "page_size": "20", "page": str(page)})
         if r.status_code in (400, 401, 403, 429) and out:
             break
         r.raise_for_status()
         results = r.json().get("results", [])
-        out.extend(i.get("foreign_landing_url") for i in results if i.get("foreign_landing_url"))
+        for i in results:
+            landing = i.get("foreign_landing_url")
+            if _is_flickr(landing) and i.get("url"):
+                out.append(DirectImage(i["url"], landing, i.get("title")))
+            elif landing:
+                out.append(landing)
         if len(results) < 20:
             break
     return out
@@ -218,11 +261,19 @@ async def mojeek_pages(client: httpx.AsyncClient, key: str, query: str,
     return _urls_in(r.json().get("response", {}).get("results", []))
 
 
+def _unix_date(value) -> str | None:
+    try:
+        return date.fromtimestamp(int(value)).isoformat()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
 async def flickr_pages(client: httpx.AsyncClient, key: str, query: str,
-                       date_from: str | None, date_to: str | None) -> list[str]:
-    """Flickr photo search, limited to when photos were uploaded."""
+                       date_from: str | None, date_to: str | None) -> list[DirectImage]:
+    """Flickr photo search (needs a key), limited to when photos were uploaded."""
     params = {"method": "flickr.photos.search", "api_key": key, "text": query, "sort": "relevance",
-              "per_page": "250", "format": "json", "nojsoncallback": "1", "content_types": "0"}
+              "per_page": "250", "format": "json", "nojsoncallback": "1", "content_types": "0",
+              "extras": "url_l,url_c,url_z,date_upload"}
     if date_from:
         params["min_upload_date"] = date_from
     if date_to:
@@ -232,8 +283,94 @@ async def flickr_pages(client: httpx.AsyncClient, key: str, query: str,
     data = r.json()
     if data.get("stat") != "ok":
         raise RuntimeError(data.get("message", "Flickr refused the request"))
-    return [f"https://www.flickr.com/photos/{p['owner']}/{p['id']}/"
-            for p in data.get("photos", {}).get("photo", []) if p.get("owner") and p.get("id")]
+    out = []
+    for p in data.get("photos", {}).get("photo", []):
+        img = p.get("url_l") or p.get("url_c") or p.get("url_z")
+        if img and p.get("owner") and p.get("id"):
+            out.append(DirectImage(img, f"https://www.flickr.com/photos/{p['owner']}/{p['id']}/",
+                                   p.get("title") or None, _unix_date(p.get("dateupload"))))
+    return out
+
+
+def _tags(terms: list[str]) -> list[str]:
+    return [t.strip().replace(" ", "") for t in terms if t and t.strip()]
+
+
+async def flickr_feed(client: httpx.AsyncClient, terms: list[str],
+                      date_from: str | None, date_to: str | None) -> list[DirectImage]:
+    """Flickr's public photo feed by tag: free, no key, the 20 newest photos per tag."""
+    out = []
+    for tag in _tags(terms)[:3]:
+        r = await client.get(FLICKR_FEED, params={"tags": tag, "format": "json", "nojsoncallback": "1"})
+        r.raise_for_status()
+        for item in r.json().get("items", []):
+            small = (item.get("media") or {}).get("m")
+            if not small or not item.get("link"):
+                continue
+            posted = parse_date(item.get("published"))
+            if (date_from and posted and posted < date_from) or (date_to and posted and posted > date_to):
+                continue
+            # The feed links the 240px version; _b is the 1024px one.
+            out.append(DirectImage(small.replace("_m.", "_b."), item["link"], item.get("title") or None, posted))
+    return out
+
+
+def _tumblr_images(post: dict) -> list[str]:
+    urls = []
+    for ph in post.get("photos") or []:
+        u = (ph.get("original_size") or {}).get("url")
+        if u:
+            urls.append(u)
+    for block in post.get("content") or []:  # newer post format
+        if block.get("type") == "image" and block.get("media"):
+            best = max(block["media"], key=lambda m: m.get("width") or 0)
+            if best.get("url"):
+                urls.append(best["url"])
+    for field_name in ("body", "caption"):
+        urls += re.findall(r'<img[^>]+src="([^"]+)"', post.get(field_name) or "")
+    return list(dict.fromkeys(urls))
+
+
+async def tumblr_posts(client: httpx.AsyncClient, key: str, terms: list[str],
+                       date_from: str | None, date_to: str | None,
+                       pages: int = 3) -> tuple[list[DirectImage], list[str]]:
+    """Tumblr posts by tag through the official API (free key).
+
+    Returns the pictures in matching posts, and the RSS feeds of the blogs that posted
+    them, so the crawler can look through more of those blogs.
+    """
+    images: list[DirectImage] = []
+    blogs: list[str] = []
+    before = None
+    if date_to:
+        before = int(datetime.fromisoformat(date_to).timestamp()) + 86400
+    for tag in [t for t in terms if t][:3]:
+        cursor = before
+        for _ in range(pages):
+            params = {"tag": tag, "api_key": key, "filter": "text"}
+            if cursor:
+                params["before"] = str(cursor)
+            r = await client.get(TUMBLR_TAGGED, params=params)
+            if r.status_code == 401:
+                raise RuntimeError("Tumblr did not accept the key")
+            r.raise_for_status()
+            posts = r.json().get("response") or []
+            if not posts:
+                break
+            for post in posts:
+                posted = _unix_date(post.get("timestamp"))
+                if date_from and posted and posted < date_from:
+                    continue
+                for u in _tumblr_images(post):
+                    images.append(DirectImage(u, post.get("post_url") or u, post.get("summary") or None, posted))
+                if post.get("blog_name"):
+                    feed = f"https://{post['blog_name']}.tumblr.com/rss"
+                    if feed not in blogs:
+                        blogs.append(feed)
+            cursor = min(int(p.get("timestamp") or 0) for p in posts)
+            if not cursor or (date_from and (_unix_date(cursor) or "") < date_from):
+                break
+    return images, blogs
 
 
 def _urls_in(items) -> list[str]:
@@ -256,16 +393,22 @@ async def find_start_points(
 
     async with httpx.AsyncClient(headers={"User-Agent": settings.user_agent}, timeout=60.0,
                                  transport=transport) as client:
-        async def run(name: str, coro) -> tuple[str, list[str]]:
+        async def run(name: str, coro) -> tuple[str, list]:
             try:
-                return name, list(await coro)
+                got = await coro
+                if isinstance(got, tuple):  # (pictures, pages)
+                    return name, list(got[0]) + list(got[1])
+                return name, list(got)
             except (httpx.HTTPError, RuntimeError, ValueError, KeyError) as e:
                 sp.notes.append(f"{name} failed: {e}")
                 return name, []
 
-        def take(found: tuple[str, list[str]]) -> None:
+        def take(found: tuple[str, list]) -> None:
             for u in found[1]:
-                sp.add(u, found[0])
+                if isinstance(u, DirectImage):
+                    sp.add_direct(u, found[0])
+                else:
+                    sp.add(u, found[0])
 
         # Sources that look at the picture itself come first, then text searches.
         if key and image is not None:
@@ -280,6 +423,10 @@ async def find_start_points(
                 jobs.append(run("Mojeek", mojeek_pages(client, settings.mojeek_key, query, date_from, date_to)))
             if settings.flickr_key:
                 jobs.append(run("Flickr", flickr_pages(client, settings.flickr_key, query, date_from, date_to)))
+            else:
+                jobs.append(run("Flickr feed", flickr_feed(client, terms, date_from, date_to)))
+            if settings.tumblr_key:
+                jobs.append(run("Tumblr", tumblr_posts(client, settings.tumblr_key, terms, date_from, date_to)))
             jobs += [
                 run("Openverse", openverse_pages(client, query)),
                 run("Wikimedia Commons", commons_pages(client, query)),
@@ -288,7 +435,8 @@ async def find_start_points(
             ]
             for found in await asyncio.gather(*jobs):  # in parallel, added in a fixed order
                 take(found)
-        missing = [n for n, k in (("SerpApi", key), ("Brave", settings.brave_key)) if not k]
+        missing = [n for n, k in (("SerpApi", key), ("Brave", settings.brave_key),
+                                  ("Tumblr", settings.tumblr_key)) if not k]
         if missing:
             sp.notes.append("No key for " + " or ".join(missing) + " in Settings, so those were skipped.")
     return sp

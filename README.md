@@ -48,11 +48,19 @@ full image and the page it came from.
   | Marginalia | none (shared key; a personal one is free by email) | Small independent websites |
   | Brave Search | [api-dashboard.search.brave.com](https://api-dashboard.search.brave.com) | Web and image results; $5 free credit a month, about 1,000 searches; card needed |
   | Mojeek | [mojeek.com/services/search/web-search-api](https://www.mojeek.com/services/search/web-search-api/) | Independent web index; free credit, then about £2 per 1,000 searches |
-  | Flickr | [flickr.com/services/apps/create](https://www.flickr.com/services/apps/create/) | Photos by upload date; needs Flickr Pro |
+  | Flickr public feed | none | The newest public Flickr photos with matching tags (20 per tag) |
+  | Flickr search | [flickr.com/services/apps/create](https://www.flickr.com/services/apps/create/) | Photo search by upload date; needs Flickr Pro |
+  | Tumblr | [tumblr.com/oauth/apps](https://www.tumblr.com/oauth/apps) (free; use the "OAuth Consumer Key") | Posts by tag and date, then the RSS feeds of the blogs that posted them |
   | SerpApi | [serpapi.com](https://serpapi.com) | Google Lens (finds the same picture) and Google Images; 250 searches a month free |
 
   Keys go in Settings. A source that fails is skipped and named on the Crawl tab. Kuva
-  never scrapes Google or other search engines directly. Archive crawling covers the
+  never scrapes Google or other search engines directly.
+
+  Flickr's robots.txt forbids crawling its pages, so Kuva never crawls flickr.com: it
+  takes Flickr photos only from the official API, the public feed and Openverse, and
+  links to their pages. Tumblr blogs can be crawled: give `name.tumblr.com` or
+  `tumblr.com/name` as a start address and Kuva also reads the blog's RSS feed, which
+  lists posts with their pictures and dates. Archive crawling covers the
   first 10 sites found.
 
 ## Setup on Windows

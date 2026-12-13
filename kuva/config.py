@@ -18,7 +18,7 @@ def default_data_dir() -> Path:
     return Path.home() / "kuva-data"
 
 
-SECRET_KEYS = ("serpapi_key", "brave_key", "mojeek_key", "flickr_key", "marginalia_key")
+SECRET_KEYS = ("serpapi_key", "brave_key", "mojeek_key", "flickr_key", "tumblr_key", "marginalia_key")
 
 
 @dataclass
@@ -44,7 +44,8 @@ class Settings:
     # Optional keys for more start-point sources. Free sources need none.
     brave_key: str = ""        # Brave Search API: $5 free credit a month (about 1,000 searches)
     mojeek_key: str = ""       # Mojeek Search API: free credit, then about £2 per 1,000 searches
-    flickr_key: str = ""       # Flickr API: needs a Flickr Pro account
+    flickr_key: str = ""       # Flickr API: needs a Flickr Pro account (without it, the free public feed is used)
+    tumblr_key: str = ""       # Tumblr API "OAuth consumer key": free at tumblr.com/oauth/apps
     marginalia_key: str = "public"  # Marginalia: shared "public" key, or a free personal key by email
     user_agent: str = "kuva/0.1 (personal image search crawler; respects robots.txt)"
 

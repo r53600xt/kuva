@@ -25,7 +25,7 @@ from .config import Settings
 from .db import Database
 from .dates import parse_date
 from .embed import Embedder
-from .extract import parse_page
+from .extract import FoundImage, PageInfo, expand_seed, looks_like_feed, parse_feed, parse_page
 from .search import blend
 from .storage import ThumbStore, enforce_cap, hash_distance, perceptual_hash
 from .wayback import (ARCHIVE_BACKOFF_S, ARCHIVE_DELAY_S, ARCHIVE_HOST, archived_url, cdx_query_url,
@@ -64,6 +64,8 @@ class CrawlJob:
     wayback_pages_per_site: int = 2000
     # Shown in the status: how the start points were chosen (automatic start points).
     start_info: dict | None = None
+    # Pictures a source handed over directly (seeds.DirectImage), e.g. from Flickr or Tumblr.
+    direct: list = field(default_factory=list)
 
 
 @dataclass
@@ -273,11 +275,12 @@ class Crawler:
         self.status = CrawlStatus(state="running", started_at=time.time(), start_info=job.start_info)
         self._cancel.clear()
         deadline = time.monotonic() + job.max_hours * 3600 if job.max_hours else None
-        seed_hosts = {urlparse(s).netloc for s in job.seeds}
+        seeds = list(dict.fromkeys(u for s in job.seeds for u in expand_seed(s)))
+        seed_hosts = {urlparse(s).netloc for s in seeds}
         counter = itertools.count()
         frontier: list[tuple[float, int, str, int]] = []
         queued: set[str] = set()
-        for s in job.seeds:
+        for s in seeds:
             heapq.heappush(frontier, (0.0, next(counter), s, 0))
             queued.add(s)
         in_flight = 0
@@ -295,7 +298,12 @@ class Crawler:
                 r = await self._get(client, url, MAX_PAGE_BYTES)
                 self.db.mark_page(url)
                 self.status.pages += 1
-                if r is None or "html" not in r.headers.get("content-type", ""):
+                if r is None:
+                    return
+                ctype = r.headers.get("content-type", "")
+                if "html" not in ctype:
+                    if ("xml" in ctype or "rss" in ctype or "atom" in ctype) and looks_like_feed(ctype, r.text):
+                        await handle_feed(r, depth)
                     return
                 archived = parse_archive_url(url) if is_archive_url(url) else None
                 try:
@@ -332,6 +340,46 @@ class Crawler:
                     async with cond:
                         heapq.heappush(frontier, (depth + 1 - bonus, next(counter), link, depth + 1))
                         cond.notify()
+
+            async def queue_links(links: list[str], depth: int) -> None:
+                for link in links:
+                    if link in queued:
+                        continue
+                    lhost = urlparse(link).netloc
+                    if not job.follow_other_sites and lhost not in seed_hosts:
+                        continue
+                    bonus = min(self.status.good_hosts.get(lhost, 0), 20) * 0.5
+                    queued.add(link)
+                    async with cond:
+                        heapq.heappush(frontier, (depth + 1 - bonus, next(counter), link, depth + 1))
+                        cond.notify()
+
+            async def handle_feed(r: httpx.Response, depth: int) -> None:
+                try:
+                    posts = parse_feed(r.text, str(r.url))
+                except Exception:
+                    self.status.errors += 1
+                    return
+                for post in posts:
+                    if self._stop_reason(job, deadline):
+                        return
+                    await self._process_images(client, post, job, job.max_disk_mb)
+                if depth < job.max_depth:
+                    await queue_links([p.url for p in posts], depth)
+
+            async def add_direct() -> None:
+                """Pictures handed over by a source: fetch, fingerprint and match them."""
+                sem = asyncio.Semaphore(8)
+
+                async def one(item) -> None:
+                    async with sem:
+                        if self._stop_reason(job, deadline):
+                            return
+                        page = PageInfo(url=item.page_url, title=item.title, published=item.published,
+                                        date_source="page" if item.published else None,
+                                        images=[FoundImage(item.image_url, item.title)])
+                        await self._process_images(client, page, job, job.max_disk_mb)
+                await asyncio.gather(*(one(i) for i in job.direct))
 
             async def add_wayback() -> None:
                 nonlocal wayback_pending
@@ -372,6 +420,8 @@ class Crawler:
                 tasks = [worker() for _ in range(max(1, self.settings.max_concurrency))]
                 if job.use_wayback:
                     tasks.append(add_wayback())
+                if job.direct:
+                    tasks.append(add_direct())
                 await asyncio.gather(*tasks)
                 reason = self._stop_reason(job, deadline) or "nothing left to crawl"
                 self.status.state = "cancelled" if reason == "cancelled" else "finished"
