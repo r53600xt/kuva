@@ -47,19 +47,33 @@ def main(argv: list[str] | None = None) -> None:
 
     args = p.parse_args(argv)
 
+    if args.cmd == "serve":
+        import socket
+
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", args.port)) == 0:
+                print(f"Another Kuva (or another program) is already using http://127.0.0.1:{args.port}.")
+                print("Close every other Kuva window, or restart the computer, then run start.bat again.")
+                raise SystemExit(1)
+
     from .app import Kuva
 
     kuva = Kuva(args.data)
     if args.cmd == "serve":
+        import threading
+
         import uvicorn
 
+        from . import __version__
         from .app import create_app
 
         url = f"http://127.0.0.1:{args.port}"
-        from . import __version__
-        print(f"Kuva {__version__} is running at {url}  (data: {args.data})")
+        print(f"Kuva {__version__} is running at {url}")
+        print(f"Program folder: {Path(__file__).resolve().parent.parent}")
+        print(f"Data folder:    {args.data}")
         if not args.no_browser:
-            webbrowser.open(url)
+            # Open the browser only once the server is up, so it never shows an old copy.
+            threading.Timer(1.5, webbrowser.open, args=(url,)).start()
         uvicorn.run(create_app(kuva), host="127.0.0.1", port=args.port, log_level="warning")
     elif args.cmd == "hunt":
         asyncio.run(_hunt(kuva, args))
