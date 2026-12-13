@@ -72,7 +72,10 @@ def create_app(kuva: Kuva) -> FastAPI:
 
     @app.get("/", response_class=HTMLResponse)
     def home():
-        return FileResponse(STATIC / "index.html")
+        # Never cache the page, so an update shows up on the next reload.
+        from . import __version__
+        html = (STATIC / "index.html").read_text(encoding="utf-8").replace("{{version}}", __version__)
+        return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/search")
     async def search(
