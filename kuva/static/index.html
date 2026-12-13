@@ -130,7 +130,7 @@
       <label>Archived copies of each start page<input type="number" name="wayback_snapshots" value="12" min="1" max="500"></label>
       <p class="hint"><b>Wayback Machine.</b> Paste a Wayback calendar link as a start address, for example web.archive.org/web/*/example.com/gallery, or one opened at a year (web.archive.org/web/2009*/example.com). Kuva asks the archive for that page's copies within your dates (and the calendar's year), picks the number of copies set above, spread evenly from the first to the last, and follows links inside each copy to the same site's pages from about the same time. A link ending in /* (web.archive.org/web/*/example.com/*) takes the first copy of every archived address on the site instead. A single snapshot link works too. Pictures are dated by when the archive saved them.</p>
       <p class="hint">With dates set, Kuva skips pictures on pages dated outside them, skips sites whose domain was registered after the end date, and gives up on sites whose dated pages are all newer. Most pages show no date, so "Keep pages with no known date" is on by default: turning it off is stricter, but skips most of the web.</p>
-      <p class="hint">The crawler obeys each site's robots.txt and waits between requests to the same site. The Internet Archive only allows about 13 requests a minute, so archive crawls are slow: roughly 6,000 pages and images in a night. With no start addresses, Kuva describes your last search image and asks search services where to begin: Openverse, Wikimedia Commons, the Internet Archive, Marginalia and Flickr's public feed for free, plus Google Lens, Google Images, Brave, Mojeek, Flickr search, Tumblr, Naver Blog and Daum (Kakao) search if you add their keys in Settings. Tumblr, Naver and Tistory blogs work as start addresses too (name.tumblr.com, tumblr.com/name, blog.naver.com/id, name.tistory.com).</p>
+      <p class="hint">The crawler obeys each site's robots.txt and waits between requests to the same site. The Internet Archive only allows about 13 requests a minute, so archive crawls are slow: roughly 6,000 pages and images in a night. With no start addresses, Kuva describes your last search image and asks search services where to begin: Openverse, Wikimedia Commons, the Internet Archive, Marginalia and Flickr's public feed for free, plus Google Lens, Google Images, Brave, Mojeek, Flickr search, Tumblr, Naver Blog, Daum (Kakao) and YouTube search if you add their keys in Settings. Tumblr, Naver and Tistory blogs work as start addresses too (name.tumblr.com, tumblr.com/name, blog.naver.com/id, name.tistory.com), and so do YouTube channels with a YouTube key (youtube.com/@name or youtube.com/channel/UC…).</p>
       <div class="actions">
         <button class="primary" type="submit">Start crawl</button>
         <button class="secondary" type="button" id="stopBtn">Stop</button>
@@ -164,6 +164,12 @@
       <label>Flickr key (needs Flickr Pro; without it, Flickr's free public feed is used)<input type="text" name="flickr_key" autocomplete="off" spellcheck="false"></label>
       <label>Naver Client ID (NAVER API HUB, for Naver Blog search)<input type="text" name="naver_client_id" autocomplete="off" spellcheck="false"></label>
       <label>Naver Client Secret<input type="text" name="naver_client_secret" autocomplete="off" spellcheck="false"></label>
+      <label>YouTube key (YouTube Data API v3 from Google Cloud; free, 100 searches a day)<input type="text" name="youtube_key" autocomplete="off" spellcheck="false"></label>
+      <label>YouTube searches per hunt (of the 100 a day)<input type="number" name="youtube_searches_per_hunt" min="1" max="100"></label>
+      <label>YouTube: extra languages for crowded searches (e.g. en, ko, ja)<input type="text" name="youtube_languages" spellcheck="false"></label>
+      <label>YouTube: extra countries for crowded searches (e.g. US, KR, JP)<input type="text" name="youtube_regions" spellcheck="false"></label>
+      <label>YouTube channels to follow per hunt (channels of videos that came close)<input type="number" name="youtube_channels_per_hunt" min="0" max="100"></label>
+      <p class="hint" id="youtubeQuota"></p>
       <label>Kakao REST API key (Daum image, blog and café search; free at developers.kakao.com: create an app, then App › Platform Keys › REST API key)<input type="text" name="kakao_key" autocomplete="off" spellcheck="false"></label>
       <label>Tumblr key (free: tumblr.com/oauth/apps, copy the "OAuth Consumer Key")<input type="text" name="tumblr_key" autocomplete="off" spellcheck="false"></label>
       <label>Marginalia key (empty = shared public key)<input type="text" name="marginalia_key" autocomplete="off" spellcheck="false"></label>
@@ -238,11 +244,12 @@ function card(r) {
             : (r.similarity != null ? `<span class="tag sim">${Math.round(r.similarity * 100)}% similar</span>` : "");
   const how = { "last-modified": " (approx.)", "wayback": " (archived)" }[r.date_source] || "";
   const date = r.published ? `${esc(r.published)}${how}` : "date unknown";
+  const video = /^https:\/\/www\.youtube\.com\/watch\?v=/.test(r.page_url || "");
   return `<div class="item" data-id="${r.id}"><button class="del" title="Delete this image from Kuva" data-del="${r.id}">×</button>
-    <a class="img" href="${esc(r.url)}" target="_blank" rel="noopener"><img loading="lazy" src="/thumbs/${esc(r.thumb)}" alt="${esc(r.alt)}"></a>
+    <a class="img" href="${esc(video ? r.page_url : r.url)}" target="_blank" rel="noopener"${video ? ' title="Open the video"' : ""}><img loading="lazy" src="/thumbs/${esc(r.thumb)}" alt="${esc(r.alt)}"></a>
     <div class="meta">
       <a href="${esc(r.page_url)}" target="_blank" rel="noopener" title="${esc(r.page_title || r.page_url)}">${esc(r.page_title || r.page_url)}</a>
-      <span class="site">${esc(site)} · ${date}</span>${tag}
+      <span class="site">${video ? "▶ YouTube video" : esc(site)} · ${date}</span>${tag}
     </div></div>`;
 }
 
@@ -370,14 +377,15 @@ async function pollCrawl() {
   const mins = Math.round(s.elapsed_s / 60);
   $("#crawlStats").innerHTML = [
     ["Pages", s.pages], ["Archived pages", s.archived_pages], ["Images added", s.images], ["Matches", s.matches], ["Disk used (MB)", mb],
-    ["Blocked by robots.txt", s.blocked_by_robots], ["Dead-end sites skipped", s.pruned_sites || 0], ["Pages outside the dates", s.skipped_by_date || 0], ["Sites too new", s.sites_too_new || 0], ["Asked to slow down", s.throttled], ["Errors", s.errors], ["Minutes", mins],
+    ["Blocked by robots.txt", s.blocked_by_robots], ["Dead-end sites skipped", s.pruned_sites || 0], ["Pages outside the dates", s.skipped_by_date || 0], ["Sites too new", s.sites_too_new || 0], ["YouTube channels read", s.youtube_channels || 0], ["Asked to slow down", s.throttled], ["Errors", s.errors], ["Minutes", mins],
   ].map(([k, v]) => `<div class="stat"><b>${Number(v).toLocaleString()}</b><span>${k}</span></div>`).join("");
   const si = s.start_info;
   $("#startInfo").textContent = si ? [
     si.description && si.description.length ? `Kuva sees: ${si.description.join(", ")}.` : "",
     si.counts ? "Start points: " + Object.entries(si.counts).map(([k, v]) => `${v} from ${k}`).join(", ") + "." : "",
     ...(si.notes || []),
-  ].filter(Boolean).join(" ") : "";
+    ...(s.notes || []),
+  ].filter(Boolean).join(" ") : (s.notes || []).join(" ");
   if (s.state === "finding start points") {
     $("#crawlState").textContent = "Finding start points…";
     pollTimer = setTimeout(pollCrawl, 2000);
@@ -489,6 +497,8 @@ async function loadSettings() {
       : (k === "marginalia_key" ? "Using the shared public key." : "No key saved.");
   }
   $("#concWarn").hidden = !(Number(f.max_concurrency.value) > 200);
+  const yq = d.youtube_quota;
+  $("#youtubeQuota").textContent = yq ? `YouTube today: ${yq.searches} of ${yq.searches_per_day} searches and ${yq.units.toLocaleString()} of ${yq.units_per_day.toLocaleString()} other units used. Google resets this at midnight Pacific time (10:00 in Finland).` : "";
   $("#indexSize").textContent = `The shared index holds ${d.indexed.toLocaleString()} images using ${d.index_mb} MB. When it passes the limit, the least recently used images are removed first.`;
 }
 document.addEventListener("click", e => {

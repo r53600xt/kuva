@@ -92,6 +92,7 @@ class DirectImage:
     title: str | None = None
     published: str | None = None  # ISO date the picture was posted
     source: str = ""
+    channel: str | None = None    # YouTube channel id, so close matches can lead to the channel
 
 
 @dataclass
@@ -527,6 +528,7 @@ def _urls_in(items) -> list[str]:
 async def find_start_points(
     *, embedder, settings, image: Image.Image | None, words: str | None, keyword: str | None,
     date_from: str | None, date_to: str | None, transport: httpx.AsyncBaseTransport | None = None,
+    youtube_quota=None,
 ) -> StartPoints:
     sp = StartPoints()
     if image is not None:
@@ -585,6 +587,13 @@ async def find_start_points(
             if settings.kakao_key:
                 jobs.append(run("Daum (Kakao)", daum_search(client, settings.kakao_key, terms,
                                                             date_from, date_to)))
+            if settings.youtube_key:
+                from .youtube import Quota, SearchReport, search_videos
+                yt_quota = youtube_quota if youtube_quota is not None else Quota()
+                yt = SearchReport()
+                jobs.append(run("YouTube", search_videos(
+                    client, settings.youtube_key, query, date_from, date_to, settings.youtube_searches_per_hunt,
+                    yt_quota, settings.youtube_languages, settings.youtube_regions, yt)))
             if settings.tumblr_key:
                 jobs.append(run("Tumblr", tumblr_posts(client, settings.tumblr_key, terms, date_from, date_to)))
             jobs += [
@@ -595,6 +604,13 @@ async def find_start_points(
             ]
             for found in await asyncio.gather(*jobs):  # in parallel, added in a fixed order
                 take(found)
+            if settings.youtube_key and yt.searches:
+                left = yt_quota.searches_left()
+                sp.notes.append(f"YouTube: {yt.searches} search{'es' if yt.searches != 1 else ''} gave {yt.videos} videos"
+                                + (f" ({yt.full_slices} crowded date slices searched deeper)" if yt.full_slices else "")
+                                + f"; {left} of {yt_quota.to_dict()['searches_per_day']} searches left today.")
+            elif settings.youtube_key and yt.stopped:
+                sp.notes.append(f"YouTube skipped: {yt.stopped}. It resets at midnight Pacific time.")
         missing = [n for n, k in (("SerpApi", key), ("Brave", settings.brave_key),
                                   ("Tumblr", settings.tumblr_key)) if not k]
         if missing:
