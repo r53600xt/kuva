@@ -59,6 +59,8 @@ echo.
 echo  Setup finished.
 
 :run
+rem Always point the environment at the program files in this folder (takes a second).
+".venv\Scripts\python.exe" -m pip install --no-deps -q -e . >nul 2>nul
 echo.
 echo  Starting Kuva. Your browser opens shortly; the very first start also
 echo  downloads the image model (about 1.7 GB). Close this window to stop Kuva.
