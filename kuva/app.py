@@ -126,6 +126,7 @@ class CrawlRequest(BaseModel):
     wayback_from: str | None = None
     wayback_to: str | None = None
     wayback_pages_per_site: int = 2000
+    wayback_snapshots: int = 12
     date_from: str | None = None
     date_to: str | None = None
     keep_undated: bool = True
@@ -217,6 +218,7 @@ def create_app(kuva: Kuva) -> FastAPI:
                        max_results=req.max_results, max_disk_mb=req.max_disk_mb, target=target,
                        use_wayback=req.use_wayback, wayback_from=req.wayback_from or req.date_from or None,
                        wayback_to=req.wayback_to or req.date_to or None, wayback_pages_per_site=req.wayback_pages_per_site,
+                       wayback_snapshots=max(1, min(req.wayback_snapshots, 500)),
                        date_from=req.date_from or None, date_to=req.date_to or None, keep_undated=req.keep_undated)
         if not auto:
             kuva.crawl_task = asyncio.create_task(kuva.crawler.run(job))

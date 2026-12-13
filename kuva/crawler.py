@@ -31,7 +31,8 @@ from .extract import FoundImage, PageInfo, expand_seed, looks_like_feed, parse_f
 from .search import TEXT_SCALE, blend
 from .storage import ThumbStore, enforce_cap, perceptual_hash
 from .wayback import (ARCHIVE_BACKOFF_S, ARCHIVE_DELAY_S, ARCHIVE_HOST, archived_url, cdx_query_url,
-                      is_archive_url, parse_archive_url, parse_cdx)
+                      cdx_snapshots_url, is_archive_url, month_key, parse_archive_url, parse_cdx,
+                      parse_wayback_link, spread, window)
 
 MAX_PAGE_BYTES = 5_000_000
 MAX_IMAGE_BYTES = 15_000_000
@@ -109,6 +110,8 @@ class CrawlJob:
     wayback_from: str | None = None   # ISO date
     wayback_to: str | None = None     # ISO date
     wayback_pages_per_site: int = 2000
+    # Archived copies of each start page (or pasted calendar link), spread across the dates.
+    wayback_snapshots: int = 12
     # Shown in the status: how the start points were chosen (automatic start points).
     start_info: dict | None = None
     # Pictures a source handed over directly (seeds.DirectImage), e.g. from Flickr or Tumblr.
@@ -268,23 +271,52 @@ class Crawler:
         wait = max(wait, ARCHIVE_BACKOFF_S if host == ARCHIVE_HOST else 60.0)
         self._host_next[host] = max(self._host_next[host], time.monotonic() + wait)
 
-    async def _wayback_captures(self, client: httpx.AsyncClient, job: CrawlJob) -> list[str]:
-        urls: list[str] = []
-        hosts: list[str] = []
+    async def _cdx(self, client: httpx.AsyncClient, query: str) -> list:
+        r = await self._get(client, query, MAX_PAGE_BYTES * 4)
+        if r is None:
+            return []
+        try:
+            return parse_cdx(r.json())
+        except ValueError:
+            self.status.errors += 1
+            return []
+
+    async def _wayback_captures(self, client: httpx.AsyncClient, job: CrawlJob) -> list[tuple[str, bool]]:
+        """Archived copies to crawl, each with whether its links should be followed.
+
+        Pasted calendar links give copies of that page spread across the dates (or, for
+        example.com/*, the first copy of every address). With "also crawl archive copies",
+        each start page gets the same spread, plus the first copy of every address of
+        the first 10 sites.
+        """
+        out: list[tuple[str, bool]] = []
+        n = job.wayback_snapshots
+        normal: list[str] = []
         for seed in job.seeds:
-            h = urlparse(seed).netloc
-            if h and h not in hosts:
-                hosts.append(h)
-        for seed in hosts[:10]:  # the archive is slow; only the first sites' history
-            q = cdx_query_url(seed, job.wayback_from, job.wayback_to, job.wayback_pages_per_site)
-            r = await self._get(client, q, MAX_PAGE_BYTES * 4)
-            if r is None:
-                continue
-            try:
-                urls.extend(c.raw_url for c in parse_cdx(r.json()))
-            except ValueError:
-                self.status.errors += 1
-        return urls
+            link = parse_wayback_link(seed)
+            if link is None:
+                normal.append(seed)
+            elif link.calendar:
+                lo, hi = window(link.year, job.wayback_from, job.wayback_to)
+                caps = await self._cdx(client, cdx_snapshots_url(link.target, lo, hi, link.match,
+                                                                  job.wayback_pages_per_site if link.match != "exact" else 20000))
+                if link.match == "exact":
+                    caps = spread(caps, n)
+                out.extend((c.raw_url, True) for c in caps)
+        if job.use_wayback:
+            for seed in normal[:10]:
+                caps = await self._cdx(client, cdx_snapshots_url(seed, job.wayback_from, job.wayback_to))
+                out.extend((c.raw_url, True) for c in spread(caps, n))
+            hosts: list[str] = []
+            for seed in normal:
+                h = urlparse(seed).netloc
+                if h and h not in hosts:
+                    hosts.append(h)
+            for host in hosts[:10]:  # the archive is slow; only the first sites' history
+                caps = await self._cdx(client, cdx_query_url(host, job.wayback_from, job.wayback_to,
+                                                             job.wayback_pages_per_site))
+                out.extend((c.raw_url, False) for c in caps)
+        return list(dict.fromkeys(out))
 
     # ---- images -----------------------------------------------------------
 
@@ -447,22 +479,35 @@ class Crawler:
         self.status = CrawlStatus(state="running", started_at=time.time(), start_info=job.start_info)
         self._cancel.clear()
         deadline = time.monotonic() + job.max_hours * 3600 if job.max_hours else None
-        seeds = list(dict.fromkeys(u for s in job.seeds for u in expand_seed(s)))
+        # Wayback links: a calendar is a list of captures (asked from the archive below),
+        # a snapshot is crawled in its raw form.
+        archive_links = {s: parse_wayback_link(s) for s in job.seeds}
+        archive_links = {s: w for s, w in archive_links.items() if w}
+        plain = [s if s not in archive_links else archived_url(archive_links[s].timestamp,
+                                                                archive_links[s].target, "id_")
+                 for s in job.seeds if s not in archive_links or not archive_links[s].calendar]
+        seeds = list(dict.fromkeys(u for s in plain for u in expand_seed(s)))
         known_dates: dict[str, str] = dict(job.known_dates)
-        seed_hosts = {urlparse(s).netloc for s in seeds}
+        seed_hosts = {urlparse(s).netloc for s in seeds if not is_archive_url(s)}
+        # Sites whose archived copies may be followed from link to link inside the archive.
+        archive_hosts = {w.host for w in archive_links.values()}
+        if job.use_wayback:
+            archive_hosts |= {h.lower() for h in seed_hosts}
+        archive_bare = {h.removeprefix("www.") for h in archive_hosts}
+        archive_seen: set[tuple[str, str]] = set()
         counter = itertools.count()
         frontier: list[tuple[float, int, str, int]] = []
         queued: set[str] = set()
         origin_of: dict[str, str] = {}
-        for s0 in job.seeds:
-            for u in expand_seed(s0):
+        for s0, s1 in zip([s for s in job.seeds if s not in archive_links or not archive_links[s].calendar], plain):
+            for u in expand_seed(s1):
                 origin_of.setdefault(u, job.seed_sources.get(s0, "your start addresses"))
         for s in seeds:
             heapq.heappush(frontier, (0.0, next(counter), s, 0))
             queued.add(s)
         in_flight = 0
         cond = asyncio.Condition()
-        wayback_pending = job.use_wayback
+        wayback_pending = job.use_wayback or any(w.calendar for w in archive_links.values())
 
         headers = {"User-Agent": self.settings.user_agent}
         n = max(1, self.settings.max_concurrency)
@@ -473,7 +518,7 @@ class Crawler:
             async def handle(url: str, depth: int) -> None:
                 self.status.current = url
                 host = urlparse(url).netloc
-                if host in pruned:
+                if site_of(url) in pruned:
                     return
                 if job.date_to and job.check_domain_age and host != ARCHIVE_HOST:
                     registered = await self._domain_registered(client, host)
@@ -492,7 +537,12 @@ class Crawler:
                     if ("xml" in ctype or "rss" in ctype or "atom" in ctype) and looks_like_feed(ctype, r.text):
                         await handle_feed(r, depth, url)
                     return
-                archived = parse_archive_url(url) if is_archive_url(url) else None
+                # The archive sends a link to the copy nearest in time; that copy's date counts.
+                final = str(r.url)
+                archived = parse_archive_url(final) if is_archive_url(final) else (
+                    parse_archive_url(url) if is_archive_url(url) else None)
+                if archived and final != url:
+                    self.db.mark_page(final)
                 try:
                     page = await asyncio.to_thread(parse_page, r.text, archived[1] if archived else str(r.url))
                 except Exception:  # malformed HTML should never stop a night's crawl
@@ -513,7 +563,7 @@ class Crawler:
                     page.url = archived_url(ts, original)
                     for img in page.images:
                         img.url = archived_url(ts, img.url, "im_")
-                    page.links = []  # the archive's own listing decides which captures to visit
+                    page.links = archive_links_of(page.links, ts, capture_date)
                 origin = origin_of.get(url, "your start addresses")
                 if job.target is not None:
                     self._source(origin)["pages"] += 1
@@ -525,7 +575,7 @@ class Crawler:
                         self.status.skipped_by_date += 1
                         page.images = []
                 _, best = await self._process_images(client, page, job, job.max_disk_mb, origin)
-                note_host(url, best)
+                note_host(final if archived else url, best)
                 if depth < job.max_depth:
                     await queue_links(page.links, depth, best, origin)
 
@@ -549,10 +599,40 @@ class Crawler:
                     pruned.add(h)
                     self.status.sites_too_new += 1
 
+            def site_of(url: str) -> str:
+                """The site a page belongs to; for an archived copy, the original site."""
+                if is_archive_url(url) and (a := parse_archive_url(url)):
+                    return urlparse(a[1]).netloc.lower()
+                return urlparse(url).netloc
+
+            def archive_links_of(links: list[str], ts: str, capture_date: str) -> list[str]:
+                """Links inside an archived copy, as archive addresses from about the same time.
+
+                Only the sites being crawled in the archive (or any site, with "follow links to
+                other websites"), and not from copies outside the dates, so the crawl doesn't
+                drift into other years.
+                """
+                if (job.wayback_from and capture_date < job.wayback_from) or \
+                        (job.wayback_to and capture_date > job.wayback_to):
+                    return []
+                out = []
+                for link in links:
+                    lhost = urlparse(link).netloc.lower()
+                    if not lhost or is_archive_url(link):
+                        continue
+                    if not job.follow_other_sites and lhost.removeprefix("www.") not in archive_bare:
+                        continue
+                    key = month_key(ts, link)
+                    if key in archive_seen:
+                        continue
+                    archive_seen.add(key)
+                    out.append(archived_url(ts, link, "id_"))
+                return out
+
             def note_host(url: str, best: float | None) -> None:
                 if job.target is None or best is None:
                     return
-                h = urlparse(url).netloc
+                h = site_of(url)
                 host_pages[h] += 1
                 host_best[h] = max(host_best[h], best)
                 if (h not in pruned and host_pages[h] >= PRUNE_AFTER_PAGES and not self.status.good_hosts.get(h)
@@ -577,9 +657,9 @@ class Crawler:
                         continue
                     origin_of.setdefault(link, origin)
                     lhost = urlparse(link).netloc
-                    if not job.follow_other_sites and lhost not in seed_hosts:
+                    if not job.follow_other_sites and lhost not in seed_hosts and lhost != ARCHIVE_HOST:
                         continue
-                    if lhost in pruned:
+                    if site_of(link) in pruned:
                         continue
                     queued.add(link)
                     async with cond:
@@ -632,12 +712,14 @@ class Crawler:
             async def add_wayback() -> None:
                 nonlocal wayback_pending
                 try:
-                    for u in await self._wayback_captures(client, job):
+                    for u, follow in await self._wayback_captures(client, job):
                         if u not in queued:
                             queued.add(u)
+                            if a := parse_archive_url(u):
+                                archive_seen.add(month_key(a[0], a[1]))
                             origin_of.setdefault(u, "Internet Archive copies")
                             async with cond:
-                                heapq.heappush(frontier, (0.5, next(counter), u, job.max_depth))
+                                heapq.heappush(frontier, (0.5, next(counter), u, 0 if follow else job.max_depth))
                                 cond.notify()
                 finally:
                     async with cond:
@@ -667,7 +749,7 @@ class Crawler:
 
             try:
                 coros = [worker() for _ in range(max(1, self.settings.max_concurrency))]
-                if job.use_wayback:
+                if wayback_pending:
                     coros.append(add_wayback())
                 if job.direct:
                     coros.append(add_direct())
