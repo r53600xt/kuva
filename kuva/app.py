@@ -242,6 +242,11 @@ def create_app(kuva: Kuva) -> FastAPI:
 
     @app.delete("/api/crawl")
     def stop_crawl():
+        from .crawler import CrawlStatus
+        if kuva.crawler.status.state == "finding start points" and kuva.crawl_task:
+            kuva.crawl_task.cancel()
+            kuva.crawler.status = CrawlStatus(state="cancelled", stop_reason="cancelled")
+            return {"stopping": True}
         kuva.crawler.cancel()
         return {"stopping": True}
 

@@ -339,7 +339,11 @@ $("#crawlForm").onsubmit = async e => {
   $("#crawlState").textContent = r.ok ? (data.hunting ? "Hunting…" : "Crawling…") : (data.detail || "Could not start");
   pollCrawl();
 };
-$("#stopBtn").onclick = () => fetch("/api/crawl", { method: "DELETE" });
+$("#stopBtn").onclick = async () => {
+  $("#crawlState").textContent = "Stopping…";
+  await fetch("/api/crawl", { method: "DELETE" });
+  pollCrawl();
+};
 
 let pollTimer = null;
 async function pollCrawl() {
@@ -360,6 +364,9 @@ async function pollCrawl() {
   if (s.state === "finding start points") {
     $("#crawlState").textContent = "Finding start points…";
     pollTimer = setTimeout(pollCrawl, 2000);
+  } else if (s.state === "stopping") {
+    $("#crawlState").textContent = "Stopping…";
+    pollTimer = setTimeout(pollCrawl, 500);
   } else if (s.state === "running") {
     $("#crawlState").textContent = "Running" + (s.current ? `: ${s.current}` : "");
     pollTimer = setTimeout(pollCrawl, 2000);

@@ -144,6 +144,8 @@ class Crawler:
 
     def cancel(self) -> None:
         self._cancel.set()
+        if self.status.state == "running":
+            self.status.state = "stopping"
 
     # ---- politeness -------------------------------------------------------
 
@@ -534,12 +536,29 @@ class Crawler:
                             cond.notify_all()
 
             try:
-                tasks = [worker() for _ in range(max(1, self.settings.max_concurrency))]
+                coros = [worker() for _ in range(max(1, self.settings.max_concurrency))]
                 if job.use_wayback:
-                    tasks.append(add_wayback())
+                    coros.append(add_wayback())
                 if job.direct:
-                    tasks.append(add_direct())
-                await asyncio.gather(*tasks)
+                    coros.append(add_direct())
+                tasks = [asyncio.create_task(c) for c in coros]
+
+                async def stop_now() -> None:
+                    # Stop means stop: abandon downloads in progress and waits between
+                    # requests, instead of letting every worker finish its current page.
+                    # Everything already saved stays in the index.
+                    await self._cancel.wait()
+                    for t in tasks:
+                        t.cancel()
+
+                stopper = asyncio.create_task(stop_now())
+                try:
+                    results = await asyncio.gather(*tasks, return_exceptions=True)
+                finally:
+                    stopper.cancel()
+                failures = [r for r in results if isinstance(r, Exception)]
+                if failures:
+                    raise failures[0]
                 reason = self._stop_reason(job, deadline) or "nothing left to crawl"
                 self.status.state = "cancelled" if reason == "cancelled" else "finished"
                 self.status.stop_reason = reason
