@@ -35,8 +35,14 @@ full image and the page it came from.
   images per night. If the archive asks Kuva to slow down, it pauses for about 5 minutes.
 - Any site that answers "too many requests" is paused automatically.
 
-Coming next: automatic start points using image descriptions, Common Crawl,
-Wikimedia Commons and SerpApi (stage 3).
+- **Automatic start points (stage 3):** leave the start addresses empty after a search
+  and Kuva picks them itself. It describes your image with CLIP (shown as *Kuva sees:
+  …*), then asks Google Lens for pages that already show similar images, Google Images
+  for pages matching the description, your keyword and date range, and Wikimedia Commons
+  for freely licensed photos. Google Lens and Google Images need a free
+  [SerpApi](https://serpapi.com) key in Settings (250 searches a month; one hunt uses
+  about 3). Without a key only Wikimedia Commons is used. The crawler then favours the
+  sites that produce matches. Archive crawling covers the first 10 sites found.
 
 ## Setup on Windows
 
@@ -81,6 +87,7 @@ You can also crawl from the command line without the app:
 ```powershell
 kuva crawl https://example.com/gallery --hours 8 --depth 4 --max-disk-mb 5000
 kuva crawl example.com --wayback-from 2010-01-01 --wayback-to 2014-12-31 --hours 8
+kuva hunt C:\Pictures\boat.jpg --from 2012-01-01 --to 2016-12-31 --hours 8 --max-results 300
 ```
 
 ## Using it
@@ -90,7 +97,8 @@ kuva crawl example.com --wayback-from 2010-01-01 --wayback-to 2014-12-31 --hours
 2. **Search tab:** choose or drop an image (or type a description), optionally a
    keyword and a date range, and press *Search*.
 3. Press *Hunt for more on the web…* to go back to the Crawl tab with "hunt for my last
-   search image" ticked; the matches appear under the crawl stats as they are found.
+   search image" ticked. Leave the start addresses empty to let Kuva choose, set your
+   limits, and start. Matches appear under the crawl stats as they are found.
 
 ## Development
 

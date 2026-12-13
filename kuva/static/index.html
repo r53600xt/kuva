@@ -83,7 +83,7 @@
 
   <section id="crawl">
     <form class="panel" id="crawlForm">
-      <label style="grid-column:1/-1">Start addresses, one per line<textarea name="seeds" placeholder="https://example.com/gallery"></textarea></label>
+      <label style="grid-column:1/-1">Start addresses, one per line (leave empty to let Kuva choose, after a search)<textarea name="seeds" placeholder="https://example.com/gallery"></textarea></label>
       <label>Stop after this many matches<input type="number" name="max_results" min="1" placeholder="no limit"></label>
       <label>Disk limit for this crawl (MB)<input type="number" name="max_disk_mb" min="1" placeholder="no limit"></label>
       <label>Stop after (hours)<input type="number" name="max_hours" min="0.1" step="0.5" placeholder="no limit"></label>
@@ -94,13 +94,14 @@
       <label class="check"><input type="checkbox" name="use_wayback"> Also crawl Internet Archive copies of these sites</label>
       <label>Archive copies from<input type="date" name="wayback_from"></label>
       <label>Archive copies to<input type="date" name="wayback_to"></label>
-      <p class="hint">The crawler obeys each site's robots.txt and waits between requests to the same site. The Internet Archive only allows about 13 requests a minute, so archive crawls are slow: roughly 6,000 pages and images in a night. Automatic start points arrive in a later stage.</p>
+      <p class="hint">The crawler obeys each site's robots.txt and waits between requests to the same site. The Internet Archive only allows about 13 requests a minute, so archive crawls are slow: roughly 6,000 pages and images in a night. With no start addresses, Kuva describes your last search image and asks Google Lens and Google Images (with a SerpApi key in Settings) and Wikimedia Commons where to begin.</p>
       <div class="actions">
         <button class="primary" type="submit">Start crawl</button>
         <button class="secondary" type="button" id="stopBtn">Stop</button>
         <span class="status" id="crawlState"></span>
       </div>
     </form>
+    <p class="status" id="startInfo"></p>
     <div class="stats" id="crawlStats"></div>
     <div class="grid" id="matches"></div>
   </section>
@@ -200,7 +201,16 @@ async function pollCrawl() {
     ["Pages", s.pages], ["Archived pages", s.archived_pages], ["Images added", s.images], ["Matches", s.matches], ["Disk used (MB)", mb],
     ["Blocked by robots.txt", s.blocked_by_robots], ["Asked to slow down", s.throttled], ["Errors", s.errors], ["Minutes", mins],
   ].map(([k, v]) => `<div class="stat"><b>${Number(v).toLocaleString()}</b><span>${k}</span></div>`).join("");
-  if (s.state === "running") {
+  const si = s.start_info;
+  $("#startInfo").textContent = si ? [
+    si.description && si.description.length ? `Kuva sees: ${si.description.join(", ")}.` : "",
+    si.counts ? "Start points: " + Object.entries(si.counts).map(([k, v]) => `${v} from ${k}`).join(", ") + "." : "",
+    ...(si.notes || []),
+  ].filter(Boolean).join(" ") : "";
+  if (s.state === "finding start points") {
+    $("#crawlState").textContent = "Finding start points…";
+    pollTimer = setTimeout(pollCrawl, 2000);
+  } else if (s.state === "running") {
     $("#crawlState").textContent = "Running" + (s.current ? `: ${s.current}` : "");
     pollTimer = setTimeout(pollCrawl, 2000);
   } else if (s.state !== "idle") {

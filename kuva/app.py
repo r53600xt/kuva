@@ -17,6 +17,7 @@ from .crawler import Crawler, CrawlJob, Target
 from .db import Database
 from .embed import Embedder, load_embedder
 from .search import Query, SearchIndex
+from .seeds import find_start_points
 from .storage import ThumbStore, perceptual_hash
 
 STATIC = Path(__file__).parent / "static"
@@ -36,7 +37,7 @@ class Kuva:
         self.crawl_task: asyncio.Task | None = None
 
     def query_from(self, image_bytes: bytes | None, words: str | None):
-        vector, phash = None, None
+        vector, phash, im = None, None, None
         if image_bytes:
             try:
                 im = Image.open(io.BytesIO(image_bytes))
@@ -47,7 +48,7 @@ class Kuva:
             phash = perceptual_hash(im)
         elif words:
             vector = self.embedder.embed_text(words)
-        return vector, phash
+        return vector, phash, im
 
 
 class CrawlRequest(BaseModel):
@@ -85,7 +86,7 @@ def create_app(kuva: Kuva) -> FastAPI:
         similar_only: bool = Form(True),
     ):
         data = await image.read() if image and image.filename else None
-        vector, phash = await asyncio.to_thread(kuva.query_from, data, words.strip() or None)
+        vector, phash, im = await asyncio.to_thread(kuva.query_from, data, words.strip() or None)
         q = Query(
             vector=vector, phash=phash, keyword=keyword.strip() or None,
             date_from=date_from or None, date_to=date_to or None,
@@ -95,7 +96,9 @@ def create_app(kuva: Kuva) -> FastAPI:
         results = await asyncio.to_thread(kuva.index.search, q)
         # Remember the query so "hunt for more" can use it as the crawl target.
         pending_target.clear()
-        pending_target.update(vector=vector, phash=phash)
+        pending_target.update(vector=vector, phash=phash, image=im, words=words.strip() or None,
+                              keyword=keyword.strip() or None, date_from=date_from or None,
+                              date_to=date_to or None)
         return {"count": len(results), "indexed": kuva.db.count(), "results": [r.to_dict() for r in results]}
 
     @app.post("/api/crawl")
@@ -104,8 +107,10 @@ def create_app(kuva: Kuva) -> FastAPI:
             raise HTTPException(409, "A crawl is already running.")
         seeds = [s.strip() for s in req.seeds if s.strip()]
         seeds = [s if s.startswith(("http://", "https://")) else "https://" + s for s in seeds]
-        if not seeds:
-            raise HTTPException(400, "Give at least one start address. Automatic start points arrive in stage 3.")
+        auto = not seeds
+        if auto and not (use_last_search and pending_target.get("vector") is not None):
+            raise HTTPException(400, "Give start addresses, or run a search first and tick "
+                                     "'Hunt for my last search image' so Kuva can pick start points itself.")
         target = None
         if use_last_search and pending_target.get("vector") is not None:
             target = Target(vector=pending_target["vector"], phash=pending_target.get("phash"),
@@ -116,8 +121,34 @@ def create_app(kuva: Kuva) -> FastAPI:
                        max_results=req.max_results, max_disk_mb=req.max_disk_mb, target=target,
                        use_wayback=req.use_wayback, wayback_from=req.wayback_from or None,
                        wayback_to=req.wayback_to or None, wayback_pages_per_site=req.wayback_pages_per_site)
-        kuva.crawl_task = asyncio.create_task(kuva.crawler.run(job))
-        return {"started": True, "seeds": seeds, "hunting": target is not None}
+        if not auto:
+            kuva.crawl_task = asyncio.create_task(kuva.crawler.run(job))
+            return {"started": True, "seeds": seeds, "hunting": target is not None, "auto": False}
+
+        last = dict(pending_target)
+
+        async def auto_hunt():
+            from .crawler import CrawlStatus
+            kuva.crawler.status = CrawlStatus(state="finding start points")
+            try:
+                sp = await find_start_points(
+                    embedder=kuva.embedder, settings=kuva.settings, image=last.get("image"),
+                    words=last.get("words"), keyword=last.get("keyword"),
+                    date_from=last.get("date_from"), date_to=last.get("date_to"))
+            except Exception as e:  # report on the page instead of hanging
+                kuva.crawler.status = CrawlStatus(state="failed", stop_reason=f"Finding start points failed: {e}")
+                return
+            info = {"description": sp.description, "counts": sp.counts(), "notes": sp.notes}
+            if not sp.urls:
+                kuva.crawler.status = CrawlStatus(state="failed", stop_reason="No start points found.",
+                                                  start_info=info)
+                return
+            job.seeds = sp.urls
+            job.start_info = info
+            await kuva.crawler.run(job)
+
+        kuva.crawl_task = asyncio.create_task(auto_hunt())
+        return {"started": True, "seeds": [], "hunting": True, "auto": True}
 
     @app.get("/api/crawl")
     def crawl_status():
