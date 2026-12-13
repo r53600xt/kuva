@@ -72,3 +72,18 @@ def test_page_shows_version_and_is_not_cached(tmp_path):
     client = TestClient(create_app(Kuva(tmp_path, embedder=HashEmbedder())))
     r = client.get("/")
     assert f"version {__version__}" in r.text and r.headers["cache-control"] == "no-store"
+
+
+def test_keys_are_saved_whole_and_shown_by_their_last_characters(tmp_path):
+    kuva = Kuva(tmp_path, embedder=HashEmbedder())
+    client = TestClient(create_app(kuva))
+    key = "0123456789abcdef" * 4
+    client.post("/api/settings", json={"serpapi_key": f"  {key}\n"})
+    assert kuva.settings.serpapi_key == key
+    d = client.get("/api/settings").json()
+    assert d["key_hints"]["serpapi_key"] == {"length": 64, "ends": "cdef"}
+    assert key not in str(d)  # the key itself never goes back to the page
+    client.post("/api/settings", json={"shared_cap_mb": 5000})  # other settings leave the key alone
+    assert kuva.settings.serpapi_key == key
+    client.post("/api/settings", json={"serpapi_key": ""})  # Remove
+    assert kuva.settings.serpapi_key == ""

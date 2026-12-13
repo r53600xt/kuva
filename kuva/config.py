@@ -78,3 +78,12 @@ class Settings:
         for k in SECRET_KEYS:
             d[k] = "set" if getattr(self, k) and getattr(self, k) != "public" else ""
         return d
+
+    def key_hints(self) -> dict:
+        """The last 4 characters of each saved key, so the page can show which key is saved."""
+        out = {}
+        for k in SECRET_KEYS:
+            v = getattr(self, k)
+            if v and v != "public":
+                out[k] = {"length": len(v), "ends": v[-4:]}
+        return out
