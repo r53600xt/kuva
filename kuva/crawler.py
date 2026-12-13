@@ -279,8 +279,10 @@ class Crawler:
         wayback_pending = job.use_wayback
 
         headers = {"User-Agent": self.settings.user_agent}
+        n = max(1, self.settings.max_concurrency)
+        limits = httpx.Limits(max_connections=n + 10, max_keepalive_connections=min(n, 200))
         async with httpx.AsyncClient(headers=headers, follow_redirects=True, timeout=20.0,
-                                     transport=self.transport) as client:
+                                     limits=limits, transport=self.transport) as client:
 
             async def handle(url: str, depth: int) -> None:
                 self.status.current = url

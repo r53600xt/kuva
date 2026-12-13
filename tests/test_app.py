@@ -30,3 +30,31 @@ def test_settings_and_search_endpoints(tmp_path):
 def test_crawl_needs_seeds(tmp_path):
     client = TestClient(create_app(Kuva(tmp_path, embedder=HashEmbedder())))
     assert client.post("/api/crawl", json={"seeds": []}).status_code == 400
+
+
+def test_delete_images_removes_rows_and_thumbnails(tmp_path):
+    import io
+
+    from PIL import Image
+
+    from kuva.storage import perceptual_hash
+
+    kuva = Kuva(tmp_path, embedder=HashEmbedder())
+    im = Image.open(io.BytesIO(make_image()))
+    rel, n = kuva.thumbs.save("https://x/a.jpg", im)
+    img_id = kuva.db.add_image(url="https://x/a.jpg", page_url="https://x/", page_title=None, alt=None,
+                               width=300, height=300, phash=perceptual_hash(im),
+                               embedding=kuva.embedder.embed_images([im])[0], published=None,
+                               date_source=None, thumb_path=rel, nbytes=n)
+    kuva.crawler.status.match_ids = [img_id]
+    client = TestClient(create_app(kuva))
+    r = client.post("/api/images/delete", json={"ids": [img_id, 999]})
+    assert r.json() == {"deleted": 1, "indexed": 0}
+    assert not (kuva.thumbs.root / rel).exists()
+    assert kuva.crawler.status.match_ids == []
+
+
+def test_any_concurrency_value_is_accepted(tmp_path):
+    client = TestClient(create_app(Kuva(tmp_path, embedder=HashEmbedder())))
+    r = client.post("/api/settings", json={"max_concurrency": 1000})
+    assert r.json()["settings"]["max_concurrency"] == 1000

@@ -169,6 +169,18 @@ def create_app(kuva: Kuva) -> FastAPI:
             for r in rows.values()
         ]}
 
+    @app.post("/api/images/delete")
+    def delete_images(body: dict):
+        ids = [int(i) for i in body.get("ids", [])]
+        rows = kuva.db.get_images(ids)
+        for r in rows.values():
+            kuva.thumbs.delete(r.thumb_path)
+        kuva.db.delete(list(rows))
+        st = kuva.crawler.status
+        gone = set(rows)
+        st.match_ids = [i for i in st.match_ids if i not in gone]
+        return {"deleted": len(rows), "indexed": kuva.db.count()}
+
     @app.get("/api/settings")
     def get_settings():
         return {"settings": kuva.settings.public_dict(), "index_mb": round(kuva.db.total_bytes() / 1e6, 1),

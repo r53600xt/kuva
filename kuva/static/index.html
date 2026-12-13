@@ -45,6 +45,11 @@
   .stat { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
   .stat b { display:block; font-size:20px; font-variant-numeric: tabular-nums; }
   .stat span { font-size:12px; color:var(--muted); }
+  .warn { color:var(--exact); font-size:12px; }
+  .item { position:relative; }
+  .del { position:absolute; top:6px; right:6px; width:26px; height:26px; border-radius:13px; border:none; cursor:pointer;
+         background:rgba(0,0,0,.55); color:#fff; font-size:15px; line-height:26px; opacity:0; transition:opacity .15s; }
+  .item:hover .del { opacity:1; }
   .hint { color:var(--muted); font-size:13px; grid-column: 1 / -1; margin:0; }
 </style>
 </head>
@@ -75,6 +80,7 @@
       <div class="actions">
         <button class="primary" type="submit">Search</button>
         <button class="secondary" type="button" id="huntBtn" hidden>Hunt for more on the web…</button>
+        <button class="secondary" type="button" id="delShown" hidden>Delete all shown results</button>
         <span class="status" id="searchStatus"></span>
       </div>
     </form>
@@ -98,6 +104,7 @@
       <div class="actions">
         <button class="primary" type="submit">Start crawl</button>
         <button class="secondary" type="button" id="stopBtn">Stop</button>
+        <button class="secondary" type="button" id="delMatches" hidden>Delete these matches</button>
         <span class="status" id="crawlState"></span>
       </div>
     </form>
@@ -112,7 +119,7 @@
       <label>Similarity needed to count as a match (0–1)<input type="number" name="similarity_threshold" min="0" max="1" step="0.01"></label>
       <label>Exact-copy tolerance (hash distance)<input type="number" name="exact_hash_distance" min="0" max="30"></label>
       <label>Seconds between requests to one site<input type="number" name="per_host_delay_s" min="0.5" step="0.5"></label>
-      <label>Sites crawled at once<input type="number" name="max_concurrency" min="1" max="200"></label>
+      <label>Sites crawled at once<input type="number" name="max_concurrency" min="1" id="concurrency"><span class="warn" id="concWarn" hidden>Above 200, your connection or router may struggle and more sites may block you. Each site still gets only one request at a time.</span></label>
       <label>Skip images smaller than (pixels)<input type="number" name="min_image_side" min="16"></label>
       <label>SerpApi key (optional)<input type="password" name="serpapi_key" autocomplete="off"></label>
       <p class="hint" id="indexSize"></p>
@@ -149,7 +156,7 @@ function card(r) {
             : (r.similarity != null ? `<span class="tag sim">${Math.round(r.similarity * 100)}% similar</span>` : "");
   const how = { "last-modified": " (approx.)", "wayback": " (archived)" }[r.date_source] || "";
   const date = r.published ? `${esc(r.published)}${how}` : "date unknown";
-  return `<div class="item">
+  return `<div class="item" data-id="${r.id}"><button class="del" title="Delete this image from Kuva" data-del="${r.id}">×</button>
     <a class="img" href="${esc(r.url)}" target="_blank" rel="noopener"><img loading="lazy" src="/thumbs/${esc(r.thumb)}" alt="${esc(r.alt)}"></a>
     <div class="meta">
       <a href="${esc(r.page_url)}" target="_blank" rel="noopener" title="${esc(r.page_title || r.page_url)}">${esc(r.page_title || r.page_url)}</a>
@@ -170,6 +177,7 @@ $("#searchForm").onsubmit = async e => {
   $("#searchStatus").textContent = `${data.count} results from ${data.indexed.toLocaleString()} indexed images`;
   $("#results").innerHTML = data.results.map(card).join("");
   $("#huntBtn").hidden = !(file.files[0] || fd.get("words"));
+  $("#delShown").hidden = data.count === 0;
 };
 $("#huntBtn").onclick = () => { document.querySelector('nav button[data-tab="crawl"]').click(); $("#useLast").checked = true; };
 
@@ -220,14 +228,40 @@ async function pollCrawl() {
     const m = await (await fetch("/api/crawl/matches")).json();
     $("#matches").innerHTML = m.results.map(card).join("");
   }
+  $("#delMatches").hidden = !s.matches;
   refreshCount();
 }
 
+// ---- deleting
+async function deleteIds(ids) {
+  if (!ids.length) return;
+  const r = await fetch("/api/images/delete", { method: "POST", headers: {"Content-Type": "application/json"},
+                                               body: JSON.stringify({ ids }) });
+  if (!r.ok) return;
+  ids.forEach(id => document.querySelectorAll(`.item[data-id="${id}"]`).forEach(el => el.remove()));
+  refreshCount();
+}
+const idsIn = sel => [...document.querySelectorAll(`${sel} .item`)].map(el => Number(el.dataset.id));
+document.addEventListener("click", e => {
+  const id = e.target.dataset && e.target.dataset.del;
+  if (id) { e.preventDefault(); deleteIds([Number(id)]); }
+});
+$("#delShown").onclick = () => {
+  const ids = idsIn("#results");
+  if (ids.length && confirm(`Delete all ${ids.length} shown images from Kuva? This can't be undone.`)) deleteIds(ids);
+};
+$("#delMatches").onclick = () => {
+  const ids = idsIn("#matches");
+  if (ids.length && confirm(`Delete these ${ids.length} matches from Kuva? This can't be undone.`)) deleteIds(ids);
+};
+
 // ---- settings
+$("#concurrency").oninput = e => { $("#concWarn").hidden = !(Number(e.target.value) > 200); };
 async function loadSettings() {
   const d = await (await fetch("/api/settings")).json();
   const f = $("#settingsForm");
   for (const [k, v] of Object.entries(d.settings)) if (f[k]) f[k].value = k === "serpapi_key" ? (v ? "set" : "") : v;
+  $("#concWarn").hidden = !(Number(f.max_concurrency.value) > 200);
   $("#indexSize").textContent = `The shared index holds ${d.indexed.toLocaleString()} images using ${d.index_mb} MB. When it passes the limit, the least recently used images are removed first.`;
 }
 $("#settingsForm").onsubmit = async e => {
