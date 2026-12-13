@@ -89,6 +89,7 @@ full image and the page it came from.
   | Flickr search | [flickr.com/services/apps/create](https://www.flickr.com/services/apps/create/) | Photo search by upload date; needs Flickr Pro |
   | Tumblr | [tumblr.com/oauth/apps](https://www.tumblr.com/oauth/apps) (free; use the "OAuth Consumer Key") | Posts by tag and date, then the RSS feeds of the blogs that posted them |
   | Naver Blog | NAVER API HUB on [Naver Cloud Platform](https://www.ncloud.com) (search is free for now; Client ID + Secret) | Korean blog posts by words and date, then the RSS feeds of those blogs |
+  | YouTube | YouTube Data API v3 key from [Google Cloud](https://console.cloud.google.com) (free; 100 searches a day) | Video thumbnails with upload date and title; clicking one opens the video |
   | Daum (Kakao) | [Kakao Developers](https://developers.kakao.com): create an app, then App › Platform Keys › REST API key (free; 30,000 searches a day per kind) | Korean pictures with their pages, plus Tistory, Naver and Daum café posts, all by words and date |
   | SerpApi | [serpapi.com](https://serpapi.com) | Google Lens (finds the same picture) and Google Images; 250 searches a month free |
 
@@ -106,7 +107,20 @@ full image and the page it came from.
   `name.tistory.com` and Kuva also reads `name.tistory.com/rss` for posts with dates.
   Pictures on Kakao's image servers (`blog.kakaocdn.net`, `daumcdn.net`) are fetched in
   full size, even with "follow links to other websites" off, because they are the blog's own
-  pictures. Archive crawling covers the
+  pictures.
+
+  YouTube comes only through its official API: Kuva never crawls YouTube's pages, and its
+  robots.txt forbids the channel feeds. One YouTube search stops at about 500 videos, so
+  Kuva splits each hunt's search into date slices across your dates; slices that fill up
+  are searched deeper, in other sort orders, and in the extra languages and countries from
+  Settings. Channels whose videos came close are read in full (50 videos per unit of the
+  10,000 daily units), and channel addresses (`youtube.com/@name`, `youtube.com/channel/UC…`)
+  work as start addresses. Settings shows how much of today's YouTube allowance is used.
+
+  To get a YouTube key: open console.cloud.google.com and sign in with a Google account;
+  create a project; in *APIs & Services › Library* find **YouTube Data API v3** and press
+  *Enable*; then in *APIs & Services › Credentials* choose *Create credentials › API key* and
+  paste the key into Kuva's Settings. Archive crawling covers the
   first 10 sites found.
 
 ## Setup on Windows

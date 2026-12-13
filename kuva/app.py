@@ -36,6 +36,9 @@ class Kuva:
         self.embedder = embedder or load_embedder(self.settings)
         self.index = SearchIndex(self.db, self.settings.exact_hash_distance)
         self.crawler = Crawler(self.db, self.thumbs, self.embedder, self.settings)
+        from .youtube import Quota
+        self.youtube_quota = Quota(data_dir / "youtube_quota.json")
+        self.crawler.youtube_quota = self.youtube_quota
         self.crawl_task: asyncio.Task | None = None
 
         self.reindex = {"left": 0, "done": 0, "running": False}
@@ -233,7 +236,8 @@ def create_app(kuva: Kuva) -> FastAPI:
                 sp = await find_start_points(
                     embedder=kuva.embedder, settings=kuva.settings, image=last.get("image"),
                     words=last.get("words"), keyword=last.get("keyword"),
-                    date_from=last.get("date_from"), date_to=last.get("date_to"))
+                    date_from=last.get("date_from"), date_to=last.get("date_to"),
+                    youtube_quota=kuva.youtube_quota)
             except Exception as e:  # report on the page instead of hanging
                 kuva.crawler.status = CrawlStatus(state="failed", stop_reason=f"Finding start points failed: {e}")
                 return
@@ -321,7 +325,8 @@ def create_app(kuva: Kuva) -> FastAPI:
     def get_settings():
         return {"settings": kuva.settings.public_dict(), "index_mb": round(kuva.db.total_bytes() / 1e6, 1),
                 "indexed": kuva.db.count(), "reindex": dict(kuva.reindex),
-                "secret_keys": list(SECRET_KEYS), "key_hints": kuva.settings.key_hints()}
+                "secret_keys": list(SECRET_KEYS), "key_hints": kuva.settings.key_hints(),
+                "youtube_quota": kuva.youtube_quota.to_dict()}
 
     @app.post("/api/settings")
     def set_settings(values: dict):

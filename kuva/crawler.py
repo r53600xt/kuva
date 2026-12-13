@@ -30,6 +30,7 @@ from .match import (FINGERPRINT_VERSION, Fingerprint, dhash_hex, hashes_to_array
 from .extract import FoundImage, PageInfo, expand_seed, looks_like_feed, parse_feed, parse_page
 from .search import TEXT_SCALE, blend
 from .storage import ThumbStore, enforce_cap, perceptual_hash
+from .youtube import channel_address, channel_uploads, resolve_channel
 from .wayback import (ARCHIVE_BACKOFF_S, ARCHIVE_DELAY_S, ARCHIVE_HOST, archived_url, cdx_query_url,
                       cdx_snapshots_url, is_archive_url, month_key, parse_archive_url, parse_cdx,
                       parse_wayback_link, spread, window)
@@ -160,6 +161,8 @@ class CrawlStatus:
     closest: list = field(default_factory=list)          # [score, image id], best first
     score_buckets: dict = field(default_factory=dict)    # "0.6–0.7" -> count
     sources: dict = field(default_factory=dict)          # source -> {pages, images, best, matches}
+    notes: list = field(default_factory=list)            # things worth telling, e.g. YouTube use
+    youtube_channels: int = 0                            # channels whose uploads were read
     match_ids: list[int] = field(default_factory=list)
     good_hosts: dict[str, int] = field(default_factory=dict)
 
@@ -180,6 +183,8 @@ class Crawler:
         self.settings = settings
         self.transport = transport
         self.status = CrawlStatus()
+        from .youtube import Quota
+        self.youtube_quota = Quota()  # the app swaps in one kept in the data folder
         self._cancel = asyncio.Event()
         self._robots: dict[str, RobotFileParser | None] = {}
         self._host_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -481,11 +486,14 @@ class Crawler:
         deadline = time.monotonic() + job.max_hours * 3600 if job.max_hours else None
         # Wayback links: a calendar is a list of captures (asked from the archive below),
         # a snapshot is crawled in its raw form.
-        archive_links = {s: parse_wayback_link(s) for s in job.seeds}
+        # YouTube channels: read through the API, never crawled as pages.
+        yt_channels = [s for s in job.seeds if channel_address(s)]
+        job_seeds = [s for s in job.seeds if s not in yt_channels]
+        archive_links = {s: parse_wayback_link(s) for s in job_seeds}
         archive_links = {s: w for s, w in archive_links.items() if w}
         plain = [s if s not in archive_links else archived_url(archive_links[s].timestamp,
                                                                 archive_links[s].target, "id_")
-                 for s in job.seeds if s not in archive_links or not archive_links[s].calendar]
+                 for s in job_seeds if s not in archive_links or not archive_links[s].calendar]
         seeds = list(dict.fromkeys(u for s in plain for u in expand_seed(s)))
         known_dates: dict[str, str] = dict(job.known_dates)
         seed_hosts = {urlparse(s).netloc for s in seeds if not is_archive_url(s)}
@@ -499,7 +507,7 @@ class Crawler:
         frontier: list[tuple[float, int, str, int]] = []
         queued: set[str] = set()
         origin_of: dict[str, str] = {}
-        for s0, s1 in zip([s for s in job.seeds if s not in archive_links or not archive_links[s].calendar], plain):
+        for s0, s1 in zip([s for s in job_seeds if s not in archive_links or not archive_links[s].calendar], plain):
             for u in expand_seed(s1):
                 origin_of.setdefault(u, job.seed_sources.get(s0, "your start addresses"))
         for s in seeds:
@@ -691,23 +699,75 @@ class Crawler:
                         await queue_links([post.url], depth, best, feed_origin)
                 note_host(str(r.url), best_any)
 
-            async def add_direct() -> None:
-                """Pictures handed over by a source: fetch, fingerprint and match them."""
-                sem = asyncio.Semaphore(8)
+            direct_sem = asyncio.Semaphore(8)
+            direct_seen: set[str] = set()
+            yt_followed: set[str] = set()
+            yt_queue: list[str] = []  # channels to read next
+            yt_key = self.settings.youtube_key
 
-                async def one(item) -> None:
-                    async with sem:
-                        if self._stop_reason(job, deadline):
-                            return
-                        if job.date_filter() and not job.in_range(item.published):
-                            self.status.skipped_by_date += 1
-                            return
-                        page = PageInfo(url=item.page_url, title=item.title, published=item.published,
-                                        date_source="page" if item.published else None,
-                                        images=[FoundImage(item.image_url, item.title)])
-                        await self._process_images(client, page, job, job.max_disk_mb,
-                                                   getattr(item, "source", "") or "pictures from sources")
-                await asyncio.gather(*(one(i) for i in job.direct))
+            async def take_direct(item) -> None:
+                """A picture handed over by a source: fetch, fingerprint and match it."""
+                if item.page_url in direct_seen and item.channel:
+                    return  # the same video from another search or list
+                direct_seen.add(item.page_url)
+                async with direct_sem:
+                    if self._stop_reason(job, deadline):
+                        return
+                    if job.date_filter() and not job.in_range(item.published):
+                        self.status.skipped_by_date += 1
+                        return
+                    page = PageInfo(url=item.page_url, title=item.title, published=item.published,
+                                    date_source="page" if item.published else None,
+                                    images=[FoundImage(item.image_url, item.title)])
+                    new, best = await self._process_images(client, page, job, job.max_disk_mb,
+                                                            getattr(item, "source", "") or "pictures from sources")
+                # A video that came close: the rest of its channel is worth a look.
+                if (item.channel and yt_key and job.target is not None and item.channel not in yt_followed
+                        and len(yt_followed) < self.settings.youtube_channels_per_hunt
+                        and (new or (best is not None and best >= job.target.threshold - PRUNE_MARGIN))):
+                    yt_followed.add(item.channel)
+                    yt_queue.append(item.channel)
+
+            async def read_channel(channel_id: str, pages: int, source: str) -> None:
+                try:
+                    videos = await channel_uploads(client, yt_key, channel_id, pages, self.youtube_quota)
+                except (httpx.HTTPError, RuntimeError, ValueError) as e:
+                    note = f"YouTube channel list failed: {str(e).split(chr(10))[0]}"
+                    if note not in self.status.notes:
+                        self.status.notes.append(note)
+                    return
+                self.status.youtube_channels += 1
+                for v in videos:
+                    v.source = source
+                await asyncio.gather(*(take_direct(v) for v in videos))
+
+            async def follow_channels() -> None:
+                """Channels of videos that came close, and the channels those lead to."""
+                while yt_queue and not self._stop_reason(job, deadline):
+                    await read_channel(yt_queue.pop(0), 4, "YouTube channels that came close")
+
+            async def add_direct() -> None:
+                await asyncio.gather(*(take_direct(i) for i in job.direct))
+                await follow_channels()
+
+            async def add_channels() -> None:
+                if not yt_key:
+                    self.status.notes.append("YouTube channel addresses need a YouTube key in Settings; "
+                                             "Kuva doesn't crawl YouTube's pages or its channel feeds, "
+                                             "which YouTube's robots.txt forbids.")
+                    return
+                for url in yt_channels:
+                    try:
+                        cid = await resolve_channel(client, yt_key, url, self.youtube_quota)
+                    except (httpx.HTTPError, RuntimeError, ValueError) as e:
+                        self.status.notes.append(f"YouTube: {str(e).split(chr(10))[0]}")
+                        return
+                    if not cid:
+                        self.status.notes.append(f"YouTube couldn't find the channel {url}.")
+                        continue
+                    yt_followed.add(cid)
+                    await read_channel(cid, self.settings.youtube_channel_pages, "your YouTube channels")
+                await follow_channels()
 
             async def add_wayback() -> None:
                 nonlocal wayback_pending
@@ -753,6 +813,8 @@ class Crawler:
                     coros.append(add_wayback())
                 if job.direct:
                     coros.append(add_direct())
+                if yt_channels:
+                    coros.append(add_channels())
                 tasks = [asyncio.create_task(c) for c in coros]
 
                 async def stop_now() -> None:
