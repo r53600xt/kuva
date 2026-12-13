@@ -65,3 +65,10 @@ def test_browse_endpoint_pages(tmp_path):
     r = client.post("/api/search", data={"offset": "0", "page_size": "500"})
     body = r.json()
     assert r.status_code == 200 and body["total"] == 0 and body["page_size"] == 200
+
+
+def test_page_shows_version_and_is_not_cached(tmp_path):
+    from kuva import __version__
+    client = TestClient(create_app(Kuva(tmp_path, embedder=HashEmbedder())))
+    r = client.get("/")
+    assert f"version {__version__}" in r.text and r.headers["cache-control"] == "no-store"

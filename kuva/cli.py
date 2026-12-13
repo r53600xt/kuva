@@ -56,7 +56,8 @@ def main(argv: list[str] | None = None) -> None:
         from .app import create_app
 
         url = f"http://127.0.0.1:{args.port}"
-        print(f"Kuva is running at {url}  (data: {args.data})")
+        from . import __version__
+        print(f"Kuva {__version__} is running at {url}  (data: {args.data})")
         if not args.no_browser:
             webbrowser.open(url)
         uvicorn.run(create_app(kuva), host="127.0.0.1", port=args.port, log_level="warning")
