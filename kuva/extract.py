@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from urllib.parse import urldefrag, urljoin, urlparse
+from urllib.parse import parse_qs, urldefrag, urlencode, urljoin, urlparse, urlunparse
 
 from bs4 import BeautifulSoup
 
@@ -69,6 +69,7 @@ def parse_page(html: str, base_url: str) -> PageInfo:
         if not src or src.startswith("data:"):
             return
         u = _clean(urljoin(base, src.strip()))
+        u = full_size(u) if u else u
         if u and u not in seen_imgs:
             seen_imgs.add(u)
             info.images.append(FoundImage(u, (alt or "").strip() or None))
@@ -78,7 +79,7 @@ def parse_page(html: str, base_url: str) -> PageInfo:
         src = None
         if img.get("srcset"):
             src = _best_from_srcset(img["srcset"])
-        src = src or img.get("data-src") or img.get("data-original") or img.get("src")
+        src = src or img.get("data-lazy-src") or img.get("data-src") or img.get("data-original") or img.get("src")
         add_img(src, alt)
     for source in soup.select("picture source[srcset]"):
         add_img(_best_from_srcset(source["srcset"]), None)
@@ -96,6 +97,9 @@ def parse_page(html: str, base_url: str) -> PageInfo:
             add_img(u, a.get_text(strip=True) or None)
             continue
         if path.endswith(SKIP_EXTS):
+            continue
+        u = readable_url(u)
+        if u in seen_links:
             continue
         seen_links.add(u)
         info.links.append(u)
@@ -131,6 +135,7 @@ def parse_feed(xml: str, base_url: str) -> list[PageInfo]:
         link = _clean(urljoin(base_url, link)) if link else None
         if not link:
             continue
+        link = readable_url(link)
         when = None
         for name in ("pubDate", "published", "updated", "date"):
             t = item.find(name)
@@ -152,6 +157,7 @@ def parse_feed(xml: str, base_url: str) -> list[PageInfo]:
             u = t.get("url")
             if u and (t.get("type", "image").startswith("image") or t.name == "thumbnail"):
                 u = _clean(urljoin(link, u))
+                u = full_size(u) if u else u
                 if u and u not in seen:
                     seen.add(u)
                     page.images.append(FoundImage(u, title))
@@ -175,14 +181,62 @@ def tumblr_blog(url: str) -> str | None:
     return None
 
 
+NAVER_BLOG_HOSTS = ("blog.naver.com", "m.blog.naver.com")
+NAVER_NOT_IDS = {"postview.naver", "postlist.naver", "prologue", "market", "section", "blogpc", "neighborlog"}
+
+
+def naver_blog(url: str) -> tuple[str, str | None] | None:
+    """(blog id, post number or None) for a Naver Blog address, else None."""
+    p = urlparse(url)
+    host = p.netloc.lower().split(":")[0]
+    if host == "rss.blog.naver.com":
+        name = p.path.strip("/").removesuffix(".xml")
+        return (name, None) if name else None
+    if host not in NAVER_BLOG_HOSTS:
+        return None
+    q = parse_qs(p.query)
+    if "blogId" in q:
+        return q["blogId"][0], (q.get("logNo") or [None])[0]
+    parts = [x for x in p.path.strip("/").split("/") if x]
+    if not parts or parts[0].lower() in NAVER_NOT_IDS or "." in parts[0]:
+        return None
+    post = parts[1] if len(parts) > 1 and parts[1].isdigit() else None
+    return parts[0], post
+
+
+def readable_url(url: str) -> str:
+    """The address of a page that holds its content in plain HTML.
+
+    Naver Blog's desktop pages wrap each post in a frame; the mobile pages
+    (m.blog.naver.com) carry the post and its pictures directly.
+    """
+    nb = naver_blog(url)
+    if nb and nb[1] and urlparse(url).netloc.lower() != "rss.blog.naver.com":
+        return f"https://m.blog.naver.com/{nb[0]}/{nb[1]}"
+    return url
+
+
+def full_size(url: str) -> str:
+    """Ask Naver's image servers for the large version instead of a thumbnail."""
+    p = urlparse(url)
+    if p.netloc.endswith("pstatic.net") and "type=" in p.query:
+        q = parse_qs(p.query)
+        q["type"] = ["w966"]
+        return urlunparse(p._replace(query=urlencode(q, doseq=True)))
+    return url
+
+
 def expand_seed(url: str) -> list[str]:
     """Extra start addresses for sites that need them.
 
     Tumblr's own pages (tumblr.com/name) are built by JavaScript, so Kuva also starts from
     the blog's classic address and its RSS feed, which list posts with pictures and dates.
+    Naver Blog works the same way: its RSS feed and its mobile pages.
     """
-    name = tumblr_blog(url)
-    if not name:
-        return [url]
-    out = [url, f"https://{name}.tumblr.com/", f"https://{name}.tumblr.com/rss"]
+    if name := tumblr_blog(url):
+        out = [url, f"https://{name}.tumblr.com/", f"https://{name}.tumblr.com/rss"]
+    elif nb := naver_blog(url):
+        out = [readable_url(url), f"https://rss.blog.naver.com/{nb[0]}.xml", f"https://m.blog.naver.com/{nb[0]}"]
+    else:
+        out = [url]
     return list(dict.fromkeys(out))

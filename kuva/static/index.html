@@ -112,7 +112,7 @@
       <label class="check"><input type="checkbox" name="use_wayback"> Also crawl Internet Archive copies of these sites</label>
       <label>Archive copies from<input type="date" name="wayback_from"></label>
       <label>Archive copies to<input type="date" name="wayback_to"></label>
-      <p class="hint">The crawler obeys each site's robots.txt and waits between requests to the same site. The Internet Archive only allows about 13 requests a minute, so archive crawls are slow: roughly 6,000 pages and images in a night. With no start addresses, Kuva describes your last search image and asks search services where to begin: Openverse, Wikimedia Commons, the Internet Archive, Marginalia and Flickr's public feed for free, plus Google Lens, Google Images, Brave, Mojeek, Flickr search and Tumblr if you add their keys in Settings. Tumblr blogs work as start addresses too (name.tumblr.com or tumblr.com/name).</p>
+      <p class="hint">The crawler obeys each site's robots.txt and waits between requests to the same site. The Internet Archive only allows about 13 requests a minute, so archive crawls are slow: roughly 6,000 pages and images in a night. With no start addresses, Kuva describes your last search image and asks search services where to begin: Openverse, Wikimedia Commons, the Internet Archive, Marginalia and Flickr's public feed for free, plus Google Lens, Google Images, Brave, Mojeek, Flickr search, Tumblr and Naver Blog search if you add their keys in Settings. Tumblr and Naver blogs work as start addresses too (name.tumblr.com, tumblr.com/name, blog.naver.com/id).</p>
       <div class="actions">
         <button class="primary" type="submit">Start crawl</button>
         <button class="secondary" type="button" id="stopBtn">Stop</button>
@@ -138,6 +138,8 @@
       <label>Brave Search key<input type="password" name="brave_key" autocomplete="off"></label>
       <label>Mojeek key<input type="password" name="mojeek_key" autocomplete="off"></label>
       <label>Flickr key (needs Flickr Pro; without it, Flickr's free public feed is used)<input type="password" name="flickr_key" autocomplete="off"></label>
+      <label>Naver Client ID (NAVER API HUB, for Naver Blog search)<input type="password" name="naver_client_id" autocomplete="off"></label>
+      <label>Naver Client Secret<input type="password" name="naver_client_secret" autocomplete="off"></label>
       <label>Tumblr key (free: tumblr.com/oauth/apps, copy the "OAuth Consumer Key")<input type="password" name="tumblr_key" autocomplete="off"></label>
       <label>Marginalia key (empty = shared public key)<input type="password" name="marginalia_key" autocomplete="off"></label>
       <p class="hint" id="indexSize"></p>

@@ -36,6 +36,7 @@ MOJEEK_API = "https://api.mojeek.com/search"
 FLICKR_API = "https://www.flickr.com/services/rest/"
 FLICKR_FEED = "https://www.flickr.com/services/feeds/photos_public.gne"
 TUMBLR_TAGGED = "https://api.tumblr.com/v2/tagged"
+NAVER_BLOG_SEARCH = "https://naverapihub.apigw.ntruss.com/search/v1/blog"
 UPLOAD_LIMIT = 500_000  # SerpApi's image upload limit in bytes
 
 CONCEPTS = """
@@ -98,6 +99,7 @@ class StartPoints:
     reasons: dict[str, str] = field(default_factory=dict)  # url -> why it was chosen
     notes: list[str] = field(default_factory=list)          # problems worth telling the user
     direct: list[DirectImage] = field(default_factory=list)  # images handed over by a source
+    dates: dict[str, str] = field(default_factory=dict)      # page url -> posting date a source gave
 
     def add_direct(self, item: DirectImage, reason: str) -> None:
         if item.image_url.startswith(("http://", "https://")) and item.image_url not in self._direct_seen:
@@ -373,6 +375,49 @@ async def tumblr_posts(client: httpx.AsyncClient, key: str, terms: list[str],
     return images, blogs
 
 
+async def naver_blog_posts(client: httpx.AsyncClient, key_id: str, key: str, terms: list[str],
+                           date_from: str | None, date_to: str | None,
+                           pages: int = 3) -> tuple[list[str], list[str], dict[str, str]]:
+    """Naver Blog search through NAVER API HUB (keys from Naver Cloud Platform).
+
+    Returns matching posts (as their mobile pages, which hold the pictures directly), the
+    RSS feeds of the blogs that wrote them, and each post's date.
+    """
+    from .extract import naver_blog, readable_url
+
+    posts: list[str] = []
+    feeds: list[str] = []
+    dates: dict[str, str] = {}
+    headers = {"X-NCP-APIGW-API-KEY-ID": key_id, "X-NCP-APIGW-API-KEY": key}
+    query = " ".join(t for t in terms if t)
+    for page in range(pages):
+        r = await client.get(NAVER_BLOG_SEARCH, headers=headers,
+                             params={"query": query, "display": "100", "start": str(1 + page * 100), "sort": "sim"})
+        if r.status_code in (401, 403):
+            raise RuntimeError("Naver did not accept the keys")
+        r.raise_for_status()
+        items = r.json().get("items", [])
+        for it in items:
+            link = it.get("link")
+            if not link:
+                continue
+            posted = parse_date(it.get("postdate"))
+            if posted and ((date_from and posted < date_from) or (date_to and posted > date_to)):
+                continue
+            url = readable_url(link)
+            posts.append(url)
+            if posted:
+                dates[url] = posted
+            nb = naver_blog(link)
+            if nb:
+                feed = f"https://rss.blog.naver.com/{nb[0]}.xml"
+                if feed not in feeds:
+                    feeds.append(feed)
+        if len(items) < 100:
+            break
+    return posts, feeds, dates
+
+
 def _urls_in(items) -> list[str]:
     return [i["url"] for i in items if isinstance(i, dict) and isinstance(i.get("url"), str)]
 
@@ -396,7 +441,9 @@ async def find_start_points(
         async def run(name: str, coro) -> tuple[str, list]:
             try:
                 got = await coro
-                if isinstance(got, tuple):  # (pictures, pages)
+                if isinstance(got, tuple):  # (pictures or pages, more pages[, dates])
+                    if len(got) > 2:
+                        sp.dates.update(got[2])
                     return name, list(got[0]) + list(got[1])
                 return name, list(got)
             except (httpx.HTTPError, RuntimeError, ValueError, KeyError) as e:
@@ -425,6 +472,10 @@ async def find_start_points(
                 jobs.append(run("Flickr", flickr_pages(client, settings.flickr_key, query, date_from, date_to)))
             else:
                 jobs.append(run("Flickr feed", flickr_feed(client, terms, date_from, date_to)))
+            if settings.naver_client_id and settings.naver_client_secret:
+                jobs.append(run("Naver Blog", naver_blog_posts(client, settings.naver_client_id,
+                                                               settings.naver_client_secret, terms,
+                                                               date_from, date_to)))
             if settings.tumblr_key:
                 jobs.append(run("Tumblr", tumblr_posts(client, settings.tumblr_key, terms, date_from, date_to)))
             jobs += [

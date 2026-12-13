@@ -57,6 +57,11 @@ def fake_apis(calls):
             assert "url_l" in url.params["extras"]
             return httpx.Response(200, json={"stat": "ok", "photos": {"photo": [
                 {"owner": "o1", "id": "9", "url_l": "https://live.staticflickr.com/9_l.jpg", "dateupload": "1400000000"}]}})
+        if url.host == "naverapihub.apigw.ntruss.com":
+            assert request.headers["X-NCP-APIGW-API-KEY-ID"] == "nid"
+            return httpx.Response(200, json={"items": [
+                {"link": "https://blog.naver.com/seoulpics/2233", "postdate": "20170605"},
+                {"link": "https://blog.naver.com/old/1", "postdate": "20050101"}]})
         if url.host == "api.tumblr.com":
             assert url.params["api_key"] == "tk"
             if url.params.get("before"):
@@ -76,11 +81,12 @@ async def test_start_points_from_all_sources():
     im = Image.open(io.BytesIO(make_image()))
     sp = await find_start_points(
         embedder=HashEmbedder(), settings=Settings(serpapi_key="k", brave_key="bk", mojeek_key="mk",
-                                                    flickr_key="fk", tumblr_key="tk"),
+                                                    flickr_key="fk", tumblr_key="tk",
+                                                    naver_client_id="nid", naver_client_secret="ns"),
         image=im, words=None, keyword="circle", date_from="2010-01-01", date_to=None, transport=fake_apis(calls))
     assert sp.urls[0] == "https://c.example/same"  # exact matches first
     assert sp.counts() == {"Google Lens": 3, "Google Images": 1, "Brave Search": 2, "Mojeek": 1, "Flickr": 1,
-                           "Tumblr": 3, "Openverse": 1, "Wikimedia Commons": 1, "Internet Archive": 1,
+                           "Tumblr": 3, "Naver Blog": 2, "Openverse": 1, "Wikimedia Commons": 1, "Internet Archive": 1,
                            "Marginalia": 1}
     # Flickr pages are off limits to crawlers, so Flickr comes back as pictures with their pages.
     assert not any("flickr.com" in u for u in sp.urls)
@@ -91,6 +97,10 @@ async def test_start_points_from_all_sources():
     assert "https://oldcars.tumblr.com/rss" in sp.urls
     assert "https://64.media.tumblr.com/b/big.jpg" in flickr
     assert flickr["https://64.media.tumblr.com/a/s1280/1.jpg"].published == "2017-07-14"
+    # Naver: the post's mobile page with its date, and the blog's feed; the 2005 post is outside the dates.
+    assert sp.dates["https://m.blog.naver.com/seoulpics/2233"] == "2017-06-05"
+    assert "https://rss.blog.naver.com/seoulpics.xml" in sp.urls
+    assert not any("/old/" in u for u in sp.urls)
     assert "https://commons.wikimedia.org/wiki/File%3ARed_circle.jpg" in sp.urls
     assert "https://archive.org/details/old-photos" in sp.urls
     assert len(sp.description) == 4 and not sp.notes

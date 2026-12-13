@@ -185,3 +185,50 @@ async def test_pictures_handed_over_by_a_source_are_matched(env):
     assert not any("www.flickr.com" in u for u in web.requests)
     r = SearchIndex(db).search(Query())[0]
     assert (r.page_url, r.published) == ("https://www.flickr.com/photos/o/9/", "2014-05-13")
+
+
+NAVER_RSS = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Seoul photos</title>
+<item><title>Old tram</title><link>https://blog.naver.com/seoulpics/2233?fromRss=true&amp;trackingCode=rss</link>
+<pubDate>Mon, 05 Jun 2017 09:00:00 +0900</pubDate>
+<description>&lt;img src="https://blogthumb.pstatic.net/red.jpg?type=s3"&gt; text</description></item>
+</channel></rss>""".encode()
+
+
+def test_naver_addresses():
+    from kuva.extract import expand_seed, full_size, naver_blog, readable_url
+    assert naver_blog("https://blog.naver.com/seoulpics") == ("seoulpics", None)
+    assert naver_blog("https://blog.naver.com/PostView.naver?blogId=seoulpics&logNo=22") == ("seoulpics", "22")
+    assert naver_blog("https://blog.naver.com/PostList.naver") is None
+    assert readable_url("https://blog.naver.com/seoulpics/2233?fromRss=true") == "https://m.blog.naver.com/seoulpics/2233"
+    assert full_size("https://postfiles.pstatic.net/a.jpg?type=w80_blur") == "https://postfiles.pstatic.net/a.jpg?type=w966"
+    assert expand_seed("https://blog.naver.com/seoulpics") == [
+        "https://blog.naver.com/seoulpics", "https://rss.blog.naver.com/seoulpics.xml", "https://m.blog.naver.com/seoulpics"]
+
+
+async def test_naver_blog_through_rss_and_mobile_post_with_feed_date(env):
+    settings, db, thumbs, emb = env
+    post = b"""<html><body><div class="se-main-container">
+      <img src="https://postfiles.pstatic.net/tiny.jpg?type=w80_blur" data-lazy-src="https://postfiles.pstatic.net/blue.jpg?type=w773">
+    </div></body></html>"""
+    web = FakeWeb({
+        "https://rss.blog.naver.com/seoulpics.xml": ("text/xml;charset=UTF-8", NAVER_RSS, {}),
+        "https://m.blog.naver.com/seoulpics/2233": ("text/html", post, {}),
+        "https://blogthumb.pstatic.net/red.jpg?type=w966": ("image/jpeg", RED_CIRCLE, {}),
+        "https://postfiles.pstatic.net/blue.jpg?type=w966": ("image/jpeg", BLUE_BAR, {}),
+    })
+    seen_referers = {}
+    inner = web.handler
+
+    def handler(request):
+        seen_referers[str(request.url)] = request.headers.get("referer")
+        return inner(request)
+    import httpx
+    st = await Crawler(db, thumbs, emb, settings, transport=httpx.MockTransport(handler)).run(
+        CrawlJob(seeds=["https://blog.naver.com/seoulpics"], max_depth=1))
+    assert st.state == "finished"
+    rows = {r.url: (r.page_url, r.published) for r in SearchIndex(db).search(Query())}
+    assert rows["https://blogthumb.pstatic.net/red.jpg?type=w966"] == ("https://m.blog.naver.com/seoulpics/2233", "2017-06-05")
+    # The post page has no date of its own; the feed's date is used.
+    assert rows["https://postfiles.pstatic.net/blue.jpg?type=w966"] == ("https://m.blog.naver.com/seoulpics/2233", "2017-06-05")
+    assert seen_referers["https://postfiles.pstatic.net/blue.jpg?type=w966"] == "https://m.blog.naver.com/seoulpics/2233"
