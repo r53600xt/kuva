@@ -24,6 +24,7 @@ class PageInfo:
     url: str
     title: str | None
     published: str | None
+    date_source: str | None = None
     images: list[FoundImage] = field(default_factory=list)
     links: list[str] = field(default_factory=list)
 

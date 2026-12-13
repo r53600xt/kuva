@@ -91,7 +91,10 @@
       <label>Link depth<input type="number" name="max_depth" value="3" min="0" max="20"></label>
       <label class="check"><input type="checkbox" name="follow_other_sites"> Follow links to other websites</label>
       <label class="check"><input type="checkbox" name="use_last_search" id="useLast"> Hunt for my last search image</label>
-      <p class="hint">The crawler obeys each site's robots.txt and waits between requests to the same site. Automatic start points arrive in a later stage.</p>
+      <label class="check"><input type="checkbox" name="use_wayback"> Also crawl Internet Archive copies of these sites</label>
+      <label>Archive copies from<input type="date" name="wayback_from"></label>
+      <label>Archive copies to<input type="date" name="wayback_to"></label>
+      <p class="hint">The crawler obeys each site's robots.txt and waits between requests to the same site. The Internet Archive only allows about 13 requests a minute, so archive crawls are slow: roughly 6,000 pages and images in a night. Automatic start points arrive in a later stage.</p>
       <div class="actions">
         <button class="primary" type="submit">Start crawl</button>
         <button class="secondary" type="button" id="stopBtn">Stop</button>
@@ -143,7 +146,8 @@ function card(r) {
   const site = (() => { try { return new URL(r.page_url).hostname; } catch { return r.page_url; } })();
   const tag = r.exact ? '<span class="tag exact">same image</span>'
             : (r.similarity != null ? `<span class="tag sim">${Math.round(r.similarity * 100)}% similar</span>` : "");
-  const date = r.published ? `${esc(r.published)}${r.date_source === "last-modified" ? " (approx.)" : ""}` : "date unknown";
+  const how = { "last-modified": " (approx.)", "wayback": " (archived)" }[r.date_source] || "";
+  const date = r.published ? `${esc(r.published)}${how}` : "date unknown";
   return `<div class="item">
     <a class="img" href="${esc(r.url)}" target="_blank" rel="noopener"><img loading="lazy" src="/thumbs/${esc(r.thumb)}" alt="${esc(r.alt)}"></a>
     <div class="meta">
@@ -176,6 +180,7 @@ $("#crawlForm").onsubmit = async e => {
     seeds: f.seeds.value.split(/\s+/).filter(Boolean), max_pages: num("max_pages") || 5000,
     max_hours: num("max_hours"), max_depth: num("max_depth") ?? 3, follow_other_sites: f.follow_other_sites.checked,
     max_results: num("max_results"), max_disk_mb: num("max_disk_mb"),
+    use_wayback: f.use_wayback.checked, wayback_from: f.wayback_from.value || null, wayback_to: f.wayback_to.value || null,
   };
   const r = await fetch(`/api/crawl?use_last_search=${f.use_last_search.checked}`, {
     method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) });
@@ -192,8 +197,8 @@ async function pollCrawl() {
   const mb = (s.disk_bytes / 1e6).toFixed(1);
   const mins = Math.round(s.elapsed_s / 60);
   $("#crawlStats").innerHTML = [
-    ["Pages", s.pages], ["Images added", s.images], ["Matches", s.matches], ["Disk used (MB)", mb],
-    ["Blocked by robots.txt", s.blocked_by_robots], ["Errors", s.errors], ["Minutes", mins],
+    ["Pages", s.pages], ["Archived pages", s.archived_pages], ["Images added", s.images], ["Matches", s.matches], ["Disk used (MB)", mb],
+    ["Blocked by robots.txt", s.blocked_by_robots], ["Asked to slow down", s.throttled], ["Errors", s.errors], ["Minutes", mins],
   ].map(([k, v]) => `<div class="stat"><b>${Number(v).toLocaleString()}</b><span>${k}</span></div>`).join("");
   if (s.state === "running") {
     $("#crawlState").textContent = "Running" + (s.current ? `: ${s.current}` : "");
