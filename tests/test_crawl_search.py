@@ -232,3 +232,22 @@ async def test_naver_blog_through_rss_and_mobile_post_with_feed_date(env):
     # The post page has no date of its own; the feed's date is used.
     assert rows["https://postfiles.pstatic.net/blue.jpg?type=w966"] == ("https://m.blog.naver.com/seoulpics/2233", "2017-06-05")
     assert seen_referers["https://postfiles.pstatic.net/blue.jpg?type=w966"] == "https://m.blog.naver.com/seoulpics/2233"
+
+
+async def test_stop_is_quick_even_while_waiting_between_requests(env):
+    import asyncio
+    import time as _time
+    settings, db, thumbs, emb = env
+    settings.per_host_delay_s = 30.0  # a slow, polite crawl: 30 s between requests to one site
+    links = "".join(f'<a href="/p{i}">p</a>' for i in range(50))
+    routes = {"https://ex.com/": ("text/html", f"<html><body>{links}</body></html>".encode(), {})}
+    routes |= {f"https://ex.com/p{i}": ("text/html", b"<html></html>", {}) for i in range(50)}
+    crawler = Crawler(db, thumbs, emb, settings, transport=FakeWeb(routes).transport)
+    task = asyncio.create_task(crawler.run(CrawlJob(seeds=["https://ex.com/"])))
+    await asyncio.sleep(0.3)
+    started = _time.monotonic()
+    crawler.cancel()
+    assert crawler.status.state == "stopping"
+    st = await asyncio.wait_for(task, 5)
+    assert _time.monotonic() - started < 2
+    assert st.state == "cancelled" and st.stop_reason == "cancelled"
