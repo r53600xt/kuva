@@ -149,6 +149,7 @@ async def _hunt(kuva, args) -> None:
                                  image_weight=args.image_weight / 100, threshold=s.similarity_threshold,
                                  exact_distance=s.exact_hash_distance),
                    use_wayback=args.wayback, wayback_from=args.date_from, wayback_to=args.date_to,
+                   date_from=args.date_from, date_to=args.date_to,
                    direct=direct, known_dates=dates, seed_sources=sources)
     task = asyncio.create_task(kuva.crawler.run(job))
     try:

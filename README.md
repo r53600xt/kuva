@@ -28,6 +28,11 @@ full image and the page it came from.
   whether the matching or the finding is the weak part.
 - **Hunt report:** after a hunt, the Crawl tab shows the closest pictures it saw
   (even below the match level) and which start source led to them.
+- **Crawl date window:** set "Only pages posted from/to" on the Crawl tab (a hunt
+  copies the dates from your search). Pictures on pages dated outside the window
+  are skipped, sites whose domain was registered after it (checked through RDAP)
+  are skipped, and a site whose dated pages are all newer is dropped. Pages with
+  no date are kept unless you untick "Keep pages with no known date".
 - **Best-first hunting:** links on pages whose pictures came close are followed
   first, and a site with 40 pages and nothing close is dropped as a dead end.
 - **Dates:** each image gets the date its page says it was published (article
