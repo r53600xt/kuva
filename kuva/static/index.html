@@ -90,7 +90,8 @@
       <div class="actions">
         <button class="primary" type="submit">Search</button>
         <button class="secondary" type="button" id="huntBtn" hidden>Hunt for more on the web…</button>
-        <button class="secondary" type="button" id="delShown" hidden>Delete all shown results</button>
+        <button class="secondary" type="button" id="delShown" hidden>Delete results on this page</button>
+        <button class="secondary" type="button" id="delAll" hidden>Delete all results</button>
         <span class="status" id="searchStatus"></span>
       </div>
     </form>
@@ -225,6 +226,8 @@ async function runSearch(fd, toPage) {
   renderPager();
   $("#huntBtn").hidden = browsing;
   $("#delShown").hidden = data.count === 0;
+  $("#delAll").hidden = total === 0;
+  $("#delAll").textContent = `Delete all ${total.toLocaleString()} results`;
 }
 
 function renderPager() {
@@ -328,6 +331,28 @@ document.addEventListener("click", e => {
 $("#delShown").onclick = () => {
   const ids = idsIn("#results");
   if (ids.length && confirm(`Delete all ${ids.length} shown images from Kuva? This can't be undone.`)) deleteIds(ids);
+};
+$("#delAll").onclick = async () => {
+  if (!lastQuery || !total) return;
+  if (!confirm(`Delete all ${total.toLocaleString()} results of this search from Kuva, on every page? This can't be undone.`)) return;
+  // Collect every result's id first, page by page, then delete them in batches.
+  const ids = [], pages = Math.ceil(total / PAGE);
+  for (let p = 0; p < pages; p++) {
+    $("#searchStatus").textContent = `Collecting results… page ${p + 1} of ${pages}`;
+    const body = new FormData();
+    for (const [k, v] of lastQuery.entries()) body.append(k, v);
+    body.set("offset", p * PAGE); body.set("page_size", PAGE);
+    const r = await fetch("/api/search", { method: "POST", body });
+    if (!r.ok) { $("#searchStatus").textContent = "Could not collect the results; nothing was deleted."; return; }
+    ids.push(...(await r.json()).results.map(x => x.id));
+  }
+  for (let i = 0; i < ids.length; i += 1000) {
+    $("#searchStatus").textContent = `Deleting… ${Math.min(i + 1000, ids.length).toLocaleString()} of ${ids.length.toLocaleString()}`;
+    await fetch("/api/images/delete", { method: "POST", headers: {"Content-Type": "application/json"},
+                                        body: JSON.stringify({ ids: ids.slice(i, i + 1000) }) });
+  }
+  refreshCount();
+  runSearch(lastQuery, 0);
 };
 $("#delMatches").onclick = () => {
   const ids = idsIn("#matches");
