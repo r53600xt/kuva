@@ -128,7 +128,7 @@
       <label class="check"><input type="checkbox" name="keep_undated" checked> Keep pages with no known date</label>
       <label class="check"><input type="checkbox" name="use_wayback"> Also crawl Internet Archive copies of these sites from these dates</label>
       <p class="hint">With dates set, Kuva skips pictures on pages dated outside them, skips sites whose domain was registered after the end date, and gives up on sites whose dated pages are all newer. Most pages show no date, so "Keep pages with no known date" is on by default: turning it off is stricter, but skips most of the web.</p>
-      <p class="hint">The crawler obeys each site's robots.txt and waits between requests to the same site. The Internet Archive only allows about 13 requests a minute, so archive crawls are slow: roughly 6,000 pages and images in a night. With no start addresses, Kuva describes your last search image and asks search services where to begin: Openverse, Wikimedia Commons, the Internet Archive, Marginalia and Flickr's public feed for free, plus Google Lens, Google Images, Brave, Mojeek, Flickr search, Tumblr and Naver Blog search if you add their keys in Settings. Tumblr and Naver blogs work as start addresses too (name.tumblr.com, tumblr.com/name, blog.naver.com/id).</p>
+      <p class="hint">The crawler obeys each site's robots.txt and waits between requests to the same site. The Internet Archive only allows about 13 requests a minute, so archive crawls are slow: roughly 6,000 pages and images in a night. With no start addresses, Kuva describes your last search image and asks search services where to begin: Openverse, Wikimedia Commons, the Internet Archive, Marginalia and Flickr's public feed for free, plus Google Lens, Google Images, Brave, Mojeek, Flickr search, Tumblr, Naver Blog and Daum (Kakao) search if you add their keys in Settings. Tumblr, Naver and Tistory blogs work as start addresses too (name.tumblr.com, tumblr.com/name, blog.naver.com/id, name.tistory.com).</p>
       <div class="actions">
         <button class="primary" type="submit">Start crawl</button>
         <button class="secondary" type="button" id="stopBtn">Stop</button>
@@ -162,6 +162,7 @@
       <label>Flickr key (needs Flickr Pro; without it, Flickr's free public feed is used)<input type="text" name="flickr_key" autocomplete="off" spellcheck="false"></label>
       <label>Naver Client ID (NAVER API HUB, for Naver Blog search)<input type="text" name="naver_client_id" autocomplete="off" spellcheck="false"></label>
       <label>Naver Client Secret<input type="text" name="naver_client_secret" autocomplete="off" spellcheck="false"></label>
+      <label>Kakao REST API key (Daum image, blog and café search; free at developers.kakao.com: create an app, then App › Platform Keys › REST API key)<input type="text" name="kakao_key" autocomplete="off" spellcheck="false"></label>
       <label>Tumblr key (free: tumblr.com/oauth/apps, copy the "OAuth Consumer Key")<input type="text" name="tumblr_key" autocomplete="off" spellcheck="false"></label>
       <label>Marginalia key (empty = shared public key)<input type="text" name="marginalia_key" autocomplete="off" spellcheck="false"></label>
       <p class="hint" id="indexSize"></p>

@@ -77,6 +77,7 @@ full image and the page it came from.
   | Flickr search | [flickr.com/services/apps/create](https://www.flickr.com/services/apps/create/) | Photo search by upload date; needs Flickr Pro |
   | Tumblr | [tumblr.com/oauth/apps](https://www.tumblr.com/oauth/apps) (free; use the "OAuth Consumer Key") | Posts by tag and date, then the RSS feeds of the blogs that posted them |
   | Naver Blog | NAVER API HUB on [Naver Cloud Platform](https://www.ncloud.com) (search is free for now; Client ID + Secret) | Korean blog posts by words and date, then the RSS feeds of those blogs |
+  | Daum (Kakao) | [Kakao Developers](https://developers.kakao.com): create an app, then App › Platform Keys › REST API key (free; 30,000 searches a day per kind) | Korean pictures with their pages, plus Tistory, Naver and Daum café posts, all by words and date |
   | SerpApi | [serpapi.com](https://serpapi.com) | Google Lens (finds the same picture) and Google Images; 250 searches a month free |
 
   Keys go in Settings. A source that fails is skipped and named on the Crawl tab. Kuva
@@ -89,7 +90,11 @@ full image and the page it came from.
   lists posts with their pictures and dates. Naver blogs work the same way: give
   `blog.naver.com/id` and Kuva reads `rss.blog.naver.com/id.xml` and the blog's mobile
   pages (`m.blog.naver.com`), which hold the pictures directly. Like every site, Naver's
-  robots.txt decides what Kuva may fetch. Archive crawling covers the
+  robots.txt decides what Kuva may fetch. Tistory blogs are plain HTML: give
+  `name.tistory.com` and Kuva also reads `name.tistory.com/rss` for posts with dates.
+  Pictures on Kakao's image servers (`blog.kakaocdn.net`, `daumcdn.net`) are fetched in
+  full size, even with "follow links to other websites" off, because they are the blog's own
+  pictures. Archive crawling covers the
   first 10 sites found.
 
 ## Setup on Windows

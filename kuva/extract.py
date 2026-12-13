@@ -204,21 +204,49 @@ def naver_blog(url: str) -> tuple[str, str | None] | None:
     return parts[0], post
 
 
+TISTORY_NOT_BLOGS = {"www", "m", "notice", "cs", "api", "accounts", "event", "tistory", "storage"}
+
+
+def tistory_blog(url: str) -> str | None:
+    """The blog name in a Tistory address (name.tistory.com), else None."""
+    host = urlparse(url).netloc.lower().split(":")[0]
+    if host.endswith(".tistory.com"):
+        name = host[: -len(".tistory.com")]
+        if name and "." not in name and name not in TISTORY_NOT_BLOGS:
+            return name
+    return None
+
+
 def readable_url(url: str) -> str:
     """The address of a page that holds its content in plain HTML.
 
     Naver Blog's desktop pages wrap each post in a frame; the mobile pages
-    (m.blog.naver.com) carry the post and its pictures directly.
+    (m.blog.naver.com) carry the post and its pictures directly. Tistory's desktop
+    and mobile pages (/m/123) show the same post, so only the desktop one is kept.
     """
     nb = naver_blog(url)
     if nb and nb[1] and urlparse(url).netloc.lower() != "rss.blog.naver.com":
         return f"https://m.blog.naver.com/{nb[0]}/{nb[1]}"
+    if tistory_blog(url):
+        p = urlparse(url)
+        if p.path == "/m" or p.path.startswith("/m/"):
+            return urlunparse(p._replace(path=p.path[2:] or "/"))
     return url
 
 
 def full_size(url: str) -> str:
-    """Ask Naver's image servers for the large version instead of a thumbnail."""
+    """Ask image servers for the large version instead of a thumbnail.
+
+    Naver: set type=w966. Kakao/Daum (Tistory): thumbnails look like
+    img1.daumcdn.net/thumb/R800x0/?fname=<original>, so take the original.
+    """
     p = urlparse(url)
+    if p.netloc.endswith("daumcdn.net") and p.path.startswith("/thumb/"):
+        fname = (parse_qs(p.query).get("fname") or [""])[0]
+        if fname.startswith("//"):
+            fname = "https:" + fname
+        if fname.startswith(("http://", "https://")):
+            return fname
     if p.netloc.endswith("pstatic.net") and "type=" in p.query:
         q = parse_qs(p.query)
         q["type"] = ["w966"]
@@ -231,12 +259,15 @@ def expand_seed(url: str) -> list[str]:
 
     Tumblr's own pages (tumblr.com/name) are built by JavaScript, so Kuva also starts from
     the blog's classic address and its RSS feed, which list posts with pictures and dates.
-    Naver Blog works the same way: its RSS feed and its mobile pages.
+    Naver Blog works the same way: its RSS feed and its mobile pages. Tistory blogs are
+    plain HTML already; their RSS feed (name.tistory.com/rss) adds the posts with dates.
     """
     if name := tumblr_blog(url):
         out = [url, f"https://{name}.tumblr.com/", f"https://{name}.tumblr.com/rss"]
     elif nb := naver_blog(url):
         out = [readable_url(url), f"https://rss.blog.naver.com/{nb[0]}.xml", f"https://m.blog.naver.com/{nb[0]}"]
+    elif name := tistory_blog(url):
+        out = [readable_url(url), f"https://{name}.tistory.com/rss", f"https://{name}.tistory.com/"]
     else:
         out = [url]
     return list(dict.fromkeys(out))

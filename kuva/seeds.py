@@ -38,6 +38,7 @@ FLICKR_API = "https://www.flickr.com/services/rest/"
 FLICKR_FEED = "https://www.flickr.com/services/feeds/photos_public.gne"
 TUMBLR_TAGGED = "https://api.tumblr.com/v2/tagged"
 NAVER_BLOG_SEARCH = "https://naverapihub.apigw.ntruss.com/search/v1/blog"
+DAUM_SEARCH = "https://dapi.kakao.com/v2/search/"  # + image, blog or cafe
 UPLOAD_LIMIT = 500_000  # SerpApi's image upload limit in bytes
 
 CONCEPTS = """
@@ -442,6 +443,63 @@ async def naver_blog_posts(client: httpx.AsyncClient, key_id: str, key: str, ter
     return posts, feeds, dates
 
 
+async def daum_search(client: httpx.AsyncClient, key: str, terms: list[str],
+                      date_from: str | None, date_to: str | None,
+                      image_pages: int = 3, text_pages: int = 2) -> tuple[list, list[str], dict[str, str]]:
+    """Kakao's Daum Search (a free REST API key from developers.kakao.com).
+
+    Image search hands over pictures with the page that shows them; blog and café search
+    give posts (mostly Tistory, Naver and Daum café) to crawl, plus each Tistory blog's RSS
+    feed. Daum has no date filter, so results are dropped here by their date.
+    """
+    from .extract import naver_blog, readable_url, tistory_blog
+
+    headers = {"Authorization": f"KakaoAK {key}"}
+    query = " ".join(t for t in terms if t)
+    pictures: list = []
+    pages: list[str] = []
+    dates: dict[str, str] = {}
+
+    def in_window(d: str | None) -> bool:
+        return not d or not ((date_from and d < date_from) or (date_to and d > date_to))
+
+    async def get(kind: str, page: int, size: int) -> dict:
+        r = await client.get(DAUM_SEARCH + kind, headers=headers,
+                             params={"query": query, "sort": "accuracy", "page": str(page), "size": str(size)})
+        if r.status_code in (401, 403):
+            raise RuntimeError("Kakao did not accept the key (use the app's REST API key)")
+        r.raise_for_status()
+        return r.json()
+
+    for page in range(1, image_pages + 1):
+        data = await get("image", page, 80)
+        for d in data.get("documents", []):
+            img, doc = d.get("image_url"), d.get("doc_url")
+            when = parse_date(d.get("datetime"))
+            if img and doc and in_window(when):
+                pictures.append(DirectImage(img, readable_url(doc), d.get("display_sitename") or None, when))
+        if data.get("meta", {}).get("is_end", True):
+            break
+    for kind in ("blog", "cafe"):
+        for page in range(1, text_pages + 1):
+            data = await get(kind, page, 50)
+            for d in data.get("documents", []):
+                url, when = d.get("url"), parse_date(d.get("datetime"))
+                if not url or not in_window(when):
+                    continue
+                url = readable_url(url)
+                pages.append(url)
+                if when:
+                    dates[url] = when
+                if name := tistory_blog(url):
+                    pages.append(f"https://{name}.tistory.com/rss")
+                elif nb := naver_blog(url):
+                    pages.append(f"https://rss.blog.naver.com/{nb[0]}.xml")
+            if data.get("meta", {}).get("is_end", True):
+                break
+    return pictures, list(dict.fromkeys(pages)), dates
+
+
 def explain(e: Exception, settings) -> str:
     """A short, plain error message with every key removed from it."""
     if isinstance(e, httpx.HTTPStatusError):
@@ -524,6 +582,9 @@ async def find_start_points(
                 jobs.append(run("Naver Blog", naver_blog_posts(client, settings.naver_client_id,
                                                                settings.naver_client_secret, terms,
                                                                date_from, date_to)))
+            if settings.kakao_key:
+                jobs.append(run("Daum (Kakao)", daum_search(client, settings.kakao_key, terms,
+                                                            date_from, date_to)))
             if settings.tumblr_key:
                 jobs.append(run("Tumblr", tumblr_posts(client, settings.tumblr_key, terms, date_from, date_to)))
             jobs += [
