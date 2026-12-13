@@ -11,8 +11,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 from dataclasses import dataclass, field
+from datetime import date
 from urllib.parse import quote, urlparse
 
 import httpx
@@ -22,6 +24,13 @@ from PIL import Image
 SERPAPI_SEARCH = "https://serpapi.com/search"
 SERPAPI_UPLOAD = "https://serpapi.com/image"
 COMMONS_API = "https://commons.wikimedia.org/w/api.php"
+OPENVERSE_API = "https://api.openverse.org/v1/images/"
+ARCHIVE_SEARCH = "https://archive.org/advancedsearch.php"
+MARGINALIA_API = "https://api2.marginalia-search.com/search"
+BRAVE_IMAGES = "https://api.search.brave.com/res/v1/images/search"
+BRAVE_WEB = "https://api.search.brave.com/res/v1/web/search"
+MOJEEK_API = "https://api.mojeek.com/search"
+FLICKR_API = "https://www.flickr.com/services/rest/"
 UPLOAD_LIMIT = 500_000  # SerpApi's image upload limit in bytes
 
 CONCEPTS = """
@@ -145,13 +154,98 @@ async def commons_pages(client: httpx.AsyncClient, query: str, limit: int = 50) 
     return [f"https://commons.wikimedia.org/wiki/{quote(h['title'].replace(' ', '_'))}" for h in hits]
 
 
+async def openverse_pages(client: httpx.AsyncClient, query: str, pages: int = 3) -> list[str]:
+    """Openverse: openly licensed images from Flickr, Wikimedia, museums and more. No key."""
+    out: list[str] = []
+    for page in range(1, pages + 1):
+        r = await client.get(OPENVERSE_API, params={"q": query, "page_size": "20", "page": str(page)})
+        if r.status_code in (400, 401, 403, 429) and out:
+            break
+        r.raise_for_status()
+        results = r.json().get("results", [])
+        out.extend(i.get("foreign_landing_url") for i in results if i.get("foreign_landing_url"))
+        if len(results) < 20:
+            break
+    return out
+
+
+async def archive_items(client: httpx.AsyncClient, query: str, date_from: str | None,
+                        date_to: str | None, rows: int = 100) -> list[str]:
+    """Internet Archive search: image items, optionally limited to when they were added."""
+    q = f"({query}) AND mediatype:image"
+    if date_from or date_to:
+        q += f" AND publicdate:[{date_from or '1990-01-01'} TO {date_to or '2100-01-01'}]"
+    r = await client.get(ARCHIVE_SEARCH, params={"q": q, "fl[]": "identifier", "rows": str(rows),
+                                                 "output": "json"})
+    r.raise_for_status()
+    docs = r.json().get("response", {}).get("docs", [])
+    return [f"https://archive.org/details/{d['identifier']}" for d in docs if d.get("identifier")]
+
+
+async def marginalia_pages(client: httpx.AsyncClient, key: str, query: str) -> list[str]:
+    """Marginalia: an independent search engine for small, non-commercial websites."""
+    r = await client.get(MARGINALIA_API, params={"query": query, "count": "100"},
+                         headers={"API-Key": key or "public"})
+    r.raise_for_status()
+    return [i["url"] for i in r.json().get("results", []) if i.get("url")]
+
+
+async def brave_pages(client: httpx.AsyncClient, key: str, query: str,
+                      date_from: str | None, date_to: str | None) -> list[str]:
+    """Brave Search: its own web index. Image search, plus web search for the date range."""
+    headers = {"X-Subscription-Token": key, "Accept": "application/json"}
+    r = await client.get(BRAVE_IMAGES, params={"q": query, "count": "200", "safesearch": "off"}, headers=headers)
+    r.raise_for_status()
+    out = [i["url"] for i in r.json().get("results", []) if i.get("url")]
+    if date_from or date_to:
+        fresh = f"{date_from or '1990-01-01'}to{date_to or date.today().isoformat()}"
+        r = await client.get(BRAVE_WEB, params={"q": query, "count": "20", "freshness": fresh}, headers=headers)
+        if r.status_code == 200:
+            out.extend(i["url"] for i in r.json().get("web", {}).get("results", []) if i.get("url"))
+    return out
+
+
+async def mojeek_pages(client: httpx.AsyncClient, key: str, query: str,
+                       date_from: str | None, date_to: str | None) -> list[str]:
+    """Mojeek: an independent search engine with its own crawler."""
+    params = {"q": query, "api_key": key, "fmt": "json", "t": "100"}
+    if date_from:
+        params["since"] = date_from.replace("-", "")
+    if date_to:
+        params["before"] = date_to.replace("-", "")
+    r = await client.get(MOJEEK_API, params=params)
+    r.raise_for_status()
+    return _urls_in(r.json().get("response", {}).get("results", []))
+
+
+async def flickr_pages(client: httpx.AsyncClient, key: str, query: str,
+                       date_from: str | None, date_to: str | None) -> list[str]:
+    """Flickr photo search, limited to when photos were uploaded."""
+    params = {"method": "flickr.photos.search", "api_key": key, "text": query, "sort": "relevance",
+              "per_page": "250", "format": "json", "nojsoncallback": "1", "content_types": "0"}
+    if date_from:
+        params["min_upload_date"] = date_from
+    if date_to:
+        params["max_upload_date"] = date_to
+    r = await client.get(FLICKR_API, params=params)
+    r.raise_for_status()
+    data = r.json()
+    if data.get("stat") != "ok":
+        raise RuntimeError(data.get("message", "Flickr refused the request"))
+    return [f"https://www.flickr.com/photos/{p['owner']}/{p['id']}/"
+            for p in data.get("photos", {}).get("photo", []) if p.get("owner") and p.get("id")]
+
+
+def _urls_in(items) -> list[str]:
+    return [i["url"] for i in items if isinstance(i, dict) and isinstance(i.get("url"), str)]
+
+
 async def find_start_points(
     *, embedder, settings, image: Image.Image | None, words: str | None, keyword: str | None,
     date_from: str | None, date_to: str | None, transport: httpx.AsyncBaseTransport | None = None,
 ) -> StartPoints:
     sp = StartPoints()
     if image is not None:
-        import asyncio
         sp.description = await asyncio.to_thread(describe, embedder, image)
     terms = [t for t in [keyword, words] if t] or sp.description[:2]
     query = " ".join(terms)
@@ -159,26 +253,41 @@ async def find_start_points(
 
     async with httpx.AsyncClient(headers={"User-Agent": settings.user_agent}, timeout=60.0,
                                  transport=transport) as client:
+        async def run(name: str, coro) -> tuple[str, list[str]]:
+            try:
+                return name, list(await coro)
+            except (httpx.HTTPError, RuntimeError, ValueError, KeyError) as e:
+                sp.notes.append(f"{name} failed: {e}")
+                return name, []
+
+        def take(found: tuple[str, list[str]]) -> None:
+            for u in found[1]:
+                sp.add(u, found[0])
+
+        # Sources that look at the picture itself come first, then text searches.
         if key and image is not None:
-            try:
-                for u in await lens_pages(client, key, image, keyword):
-                    sp.add(u, "Google Lens")
-            except (httpx.HTTPError, RuntimeError, ValueError) as e:
-                sp.notes.append(f"Google Lens failed: {e}")
-        if key and query:
-            try:
-                for u in await google_images_pages(client, key, query, date_from, date_to):
-                    sp.add(u, "Google Images")
-            except (httpx.HTTPError, RuntimeError, ValueError) as e:
-                sp.notes.append(f"Google Images failed: {e}")
-        if not key:
-            sp.notes.append("No SerpApi key in Settings, so Google Lens and Google Images were skipped.")
+            take(await run("Google Lens", lens_pages(client, key, image, keyword)))
         if query:
-            try:
-                for u in await commons_pages(client, query):
-                    sp.add(u, "Wikimedia Commons")
-            except (httpx.HTTPError, ValueError) as e:
-                sp.notes.append(f"Wikimedia Commons failed: {e}")
+            jobs = []
+            if key:
+                jobs.append(run("Google Images", google_images_pages(client, key, query, date_from, date_to)))
+            if settings.brave_key:
+                jobs.append(run("Brave Search", brave_pages(client, settings.brave_key, query, date_from, date_to)))
+            if settings.mojeek_key:
+                jobs.append(run("Mojeek", mojeek_pages(client, settings.mojeek_key, query, date_from, date_to)))
+            if settings.flickr_key:
+                jobs.append(run("Flickr", flickr_pages(client, settings.flickr_key, query, date_from, date_to)))
+            jobs += [
+                run("Openverse", openverse_pages(client, query)),
+                run("Wikimedia Commons", commons_pages(client, query)),
+                run("Internet Archive", archive_items(client, query, date_from, date_to)),
+                run("Marginalia", marginalia_pages(client, settings.marginalia_key, query)),
+            ]
+            for found in await asyncio.gather(*jobs):  # in parallel, added in a fixed order
+                take(found)
+        missing = [n for n, k in (("SerpApi", key), ("Brave", settings.brave_key)) if not k]
+        if missing:
+            sp.notes.append("No key for " + " or ".join(missing) + " in Settings, so those were skipped.")
     return sp
 
 

@@ -198,8 +198,12 @@ def create_app(kuva: Kuva) -> FastAPI:
 
     @app.post("/api/settings")
     def set_settings(values: dict):
-        if values.get("serpapi_key") == "set":
-            values.pop("serpapi_key")
+        from .config import SECRET_KEYS
+        for k in SECRET_KEYS:
+            if values.get(k) == "set":
+                values.pop(k)  # the page shows "set" instead of the real key; keep the real one
+        if values.get("marginalia_key") == "":
+            values["marginalia_key"] = "public"
         try:
             kuva.settings.update(values)
         except (TypeError, ValueError) as e:
