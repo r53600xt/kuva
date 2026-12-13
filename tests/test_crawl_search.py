@@ -114,3 +114,31 @@ async def test_browse_and_pages(env):
     assert t == 3  # all three have dates
     none, t = idx.search_page(Query(date_from="2030-01-01", include_undated=False))
     assert t == 0 and none == []
+
+
+def test_blend_weights_picture_and_words():
+    import numpy as np
+
+    from kuva.search import blend
+    img, txt = np.array([0.9, 0.5]), np.array([0.1, 0.35])
+    assert list(blend(img, None, 0.5)) == [0.9, 0.5]
+    only_words = blend(None, txt, 0.5)
+    assert only_words[1] > only_words[0]
+    assert np.allclose(blend(img, txt, 1.0), img)
+    mixed = blend(img, txt, 0.3)  # words weigh more: the second image wins
+    assert mixed[1] > mixed[0]
+    assert blend(img, txt, 0.9)[0] > blend(img, txt, 0.9)[1]
+
+
+async def test_search_uses_both_image_and_words(env):
+    settings, db, thumbs, emb = env
+    await Crawler(db, thumbs, emb, settings, transport=site().transport).run(CrawlJob(seeds=["https://ex.com/"]))
+    im = Image.open(io.BytesIO(BLUE_BAR))
+    idx = SearchIndex(db)
+    img_vec = emb.embed_images([im])[0]
+    # A text vector pointing exactly at the red circle's fingerprint stands in for "red circle".
+    red_vec = emb.embed_images([Image.open(io.BytesIO(RED_CIRCLE))])[0] / 2.6
+    by_image = idx.search(Query(vector=img_vec, text_vector=red_vec, image_weight=1.0))
+    by_words = idx.search(Query(vector=img_vec, text_vector=red_vec, image_weight=0.0))
+    assert by_image[0].url == "https://ex.com/blue.jpg"
+    assert by_words[0].url != "https://ex.com/blue.jpg"

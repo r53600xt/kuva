@@ -78,8 +78,10 @@
         <button class="secondary" type="button" id="clearImg" hidden>Remove image</button>
         <input type="file" id="file" name="image" accept="image/*" hidden>
       </div>
-      <label>Describe in words (used when there is no image)<input name="words" placeholder="red barn in snow"></label>
-      <label>Keyword (must appear in alt text or page title)<input name="keyword"></label>
+      <label>Describe in words (works with or without an image)<input name="words" placeholder="red barn in snow"></label>
+      <label>Image ↔ words balance <span class="status" id="weightLabel">50% image, 50% words</span>
+        <input type="range" name="image_weight" min="0" max="100" value="50" id="weight"></label>
+      <label>Must contain (exact word in alt text, title or address)<input name="keyword"></label>
       <label>Posted online from<input type="date" name="date_from"></label>
       <label>Posted online to<input type="date" name="date_to"></label>
       <label>Number of results (empty = all)<input type="number" name="limit" min="1" placeholder="all"></label>
@@ -166,6 +168,8 @@ function showPreview() {
   if (f) { p.src = URL.createObjectURL(f); p.hidden = false; } else { p.hidden = true; }
   $("#clearImg").hidden = !f;
 }
+$("#weight").oninput = e => { const v = Number(e.target.value);
+  $("#weightLabel").textContent = `${v}% image, ${100 - v}% words`; };
 $("#clearImg").onclick = e => {
   e.stopPropagation();
   file.value = ""; showPreview();
