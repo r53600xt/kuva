@@ -44,6 +44,7 @@ if not exist "%USERPROFILE%\kuva-data" mkdir "%USERPROFILE%\kuva-data"
 
 :download_with_token
 set /p TOKEN=<"%TOKFILE%"
+set "TOKEN=%TOKEN: =%"
 set "AUTH=Authorization: Bearer %TOKEN%"
 set "ACCEPT=Accept: application/vnd.github+json"
 set "APIVER=X-GitHub-Api-Version: 2022-11-28"
@@ -60,21 +61,42 @@ set "LOGIN=unknown"
 for /f "tokens=2 delims=:," %%A in ('findstr /c:"\"login\"" "%WORK%\user.json"') do if "%LOGIN%"=="unknown" set "LOGIN=%%~A"
 set "LOGIN=%LOGIN: =%"
 set "LOGIN=%LOGIN:"=%"
-curl -s -o nul -w "%%{http_code}" -H "%AUTH%" -H "%ACCEPT%" -H "%APIVER%" "https://api.github.com/repos/%REPO%" > "%WORK%\code.txt"
+curl -s -o "%WORK%\repo.json" -w "%%{http_code}" -H "%AUTH%" -H "%ACCEPT%" -H "%APIVER%" "https://api.github.com/repos/%REPO%" > "%WORK%\code.txt"
 set /p CODE=<"%WORK%\code.txt"
-if not "%CODE%"=="200" (
-    echo.
-    echo  The token works, but it belongs to the GitHub account "%LOGIN%" and cannot see %REPO%.
-    echo  Make the token while signed in to GitHub as the account that owns %REPO%,
-    echo  and under "Repository access" choose "Only select repositories" and pick it.
-    goto bad_token
-)
+if "%CODE%"=="200" goto download_zip
 
-curl -fsSL -H "%AUTH%" -H "%ACCEPT%" -H "%APIVER%" -o "%WORK%\kuva.zip" "%URL%"
-if not errorlevel 1 goto unpack
+rem The token works but cannot see the repository. Show exactly what GitHub said and what the token can see.
 echo.
-echo  The token can see the repository, but the download still failed.
-echo  Check that the token has "Contents: Read-only" permission.
+echo  The token works and belongs to "%LOGIN%", but GitHub refused to show %REPO% to it ^(error %CODE%^).
+set "GHMSG="
+for /f "usebackq delims=" %%M in (`powershell -NoProfile -Command "try { (Get-Content -Raw '%WORK%\repo.json' | ConvertFrom-Json).message } catch {}"`) do set "GHMSG=%%M"
+if defined GHMSG echo  GitHub's message: %GHMSG%
+curl -s -o "%WORK%\repos.json" -H "%AUTH%" -H "%ACCEPT%" -H "%APIVER%" "https://api.github.com/user/repos?per_page=100"
+echo.
+echo  Repositories this token can see:
+powershell -NoProfile -Command "try { $r = Get-Content -Raw '%WORK%\repos.json' | ConvertFrom-Json; if ($r.Count -eq 0) { '    (none)' } else { $r | ForEach-Object { '    ' + $_.full_name } } } catch { '    (could not read the list)' }"
+echo.
+if "%CODE%"=="403" goto token_forbidden
+echo  If %REPO% is not in the list above, the token was not given access to it:
+echo  open https://github.com/settings/personal-access-tokens , click the token,
+echo  and under "Repository access" pick "Only select repositories" and choose kuva.
+echo  If the list says ^(none^), the repository choice was not saved. Edit the token and save again.
+goto bad_token
+
+:token_forbidden
+echo  The token can see the repository but is missing a permission.
+echo  Under "Repository permissions" set "Contents" to "Read-only" ^("Metadata: Read-only" is added by itself^).
+goto bad_token
+
+:download_zip
+curl -s -o "%WORK%\kuva.zip" -w "%%{http_code}" -H "%AUTH%" -H "%ACCEPT%" -H "%APIVER%" -L "%URL%" > "%WORK%\code.txt"
+set /p CODE=<"%WORK%\code.txt"
+if "%CODE%"=="200" goto unpack
+echo.
+echo  The token can see %REPO%, but downloading it failed ^(error %CODE%^).
+echo  This means the token is missing "Contents: Read-only". Open
+echo  https://github.com/settings/personal-access-tokens , click the token,
+echo  and under "Repository permissions" set "Contents" to "Read-only".
 
 :bad_token
 echo  The saved token was removed. Run update.bat again to enter a new one.
