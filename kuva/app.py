@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel
 
-from .config import Settings
+from .config import SECRET_KEYS, Settings
 from .crawler import Crawler, CrawlJob, Target
 from .db import Database
 from .embed import Embedder, load_embedder
@@ -299,14 +299,16 @@ def create_app(kuva: Kuva) -> FastAPI:
     @app.get("/api/settings")
     def get_settings():
         return {"settings": kuva.settings.public_dict(), "index_mb": round(kuva.db.total_bytes() / 1e6, 1),
-                "indexed": kuva.db.count(), "reindex": dict(kuva.reindex)}
+                "indexed": kuva.db.count(), "reindex": dict(kuva.reindex),
+                "secret_keys": list(SECRET_KEYS), "key_hints": kuva.settings.key_hints()}
 
     @app.post("/api/settings")
     def set_settings(values: dict):
-        from .config import SECRET_KEYS
         for k in SECRET_KEYS:
+            if isinstance(values.get(k), str):
+                values[k] = values[k].strip()  # pasted keys often carry a space or line break
             if values.get(k) == "set":
-                values.pop(k)  # the page shows "set" instead of the real key; keep the real one
+                values.pop(k)  # older pages sent "set" instead of the real key; keep the real one
         if values.get("marginalia_key") == "":
             values["marginalia_key"] = "public"
         try:

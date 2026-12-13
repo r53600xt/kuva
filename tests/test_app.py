@@ -72,3 +72,40 @@ def test_page_shows_version_and_is_not_cached(tmp_path):
     client = TestClient(create_app(Kuva(tmp_path, embedder=HashEmbedder())))
     r = client.get("/")
     assert f"version {__version__}" in r.text and r.headers["cache-control"] == "no-store"
+
+
+def test_keys_are_saved_whole_and_shown_by_their_last_characters(tmp_path):
+    kuva = Kuva(tmp_path, embedder=HashEmbedder())
+    client = TestClient(create_app(kuva))
+    key = "0123456789abcdef" * 4
+    client.post("/api/settings", json={"serpapi_key": f"  {key}\n"})
+    assert kuva.settings.serpapi_key == key
+    d = client.get("/api/settings").json()
+    assert d["key_hints"]["serpapi_key"] == {"length": 64, "ends": "cdef"}
+    assert key not in str(d)  # the key itself never goes back to the page
+    client.post("/api/settings", json={"shared_cap_mb": 5000})  # other settings leave the key alone
+    assert kuva.settings.serpapi_key == key
+    client.post("/api/settings", json={"serpapi_key": ""})  # Remove
+    assert kuva.settings.serpapi_key == ""
+
+
+def test_key_saved_with_the_old_placeholder_in_front_is_repaired(tmp_path):
+    import json
+    key = "ab12" * 16
+    (tmp_path / "settings.json").write_text(json.dumps({"serpapi_key": "set" + key, "brave_key": "setBSAx"}))
+    kuva = Kuva(tmp_path, embedder=HashEmbedder())
+    assert kuva.settings.serpapi_key == key
+    assert kuva.settings.brave_key == "setBSAx"  # unknown format: left alone
+
+
+async def test_errors_never_show_keys():
+    import httpx
+
+    from kuva.config import Settings
+    from kuva.seeds import explain
+    s = Settings(serpapi_key="secretkey123")
+    req = httpx.Request("GET", "https://serpapi.com/search?engine=x&api_key=secretkey123")
+    err = httpx.HTTPStatusError("Client error '401' for url 'https://serpapi.com/search?api_key=secretkey123'",
+                                request=req, response=httpx.Response(401, request=req))
+    assert "secretkey123" not in explain(err, s) and "did not accept the key" in explain(err, s)
+    assert "secretkey123" not in explain(RuntimeError("bad key secretkey123"), s)

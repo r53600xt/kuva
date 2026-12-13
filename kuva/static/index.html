@@ -153,14 +153,14 @@
       <label>Sites crawled at once<input type="number" name="max_concurrency" min="1" id="concurrency"><span class="warn" id="concWarn" hidden>Above 200, your connection or router may struggle and more sites may block you. Each site still gets only one request at a time.</span></label>
       <label>Skip images smaller than (pixels)<input type="number" name="min_image_side" min="16"></label>
       <p class="hint"><b>Start-point sources.</b> Openverse, Wikimedia Commons, the Internet Archive, Marginalia and Flickr's public feed are free and need no key. The others are used only when you add a key.</p>
-      <label>SerpApi key (Google Lens + Google Images)<input type="password" name="serpapi_key" autocomplete="off"></label>
-      <label>Brave Search key<input type="password" name="brave_key" autocomplete="off"></label>
-      <label>Mojeek key<input type="password" name="mojeek_key" autocomplete="off"></label>
-      <label>Flickr key (needs Flickr Pro; without it, Flickr's free public feed is used)<input type="password" name="flickr_key" autocomplete="off"></label>
-      <label>Naver Client ID (NAVER API HUB, for Naver Blog search)<input type="password" name="naver_client_id" autocomplete="off"></label>
-      <label>Naver Client Secret<input type="password" name="naver_client_secret" autocomplete="off"></label>
-      <label>Tumblr key (free: tumblr.com/oauth/apps, copy the "OAuth Consumer Key")<input type="password" name="tumblr_key" autocomplete="off"></label>
-      <label>Marginalia key (empty = shared public key)<input type="password" name="marginalia_key" autocomplete="off"></label>
+      <label>SerpApi key (Google Lens + Google Images)<input type="text" name="serpapi_key" autocomplete="off" spellcheck="false"></label>
+      <label>Brave Search key<input type="text" name="brave_key" autocomplete="off" spellcheck="false"></label>
+      <label>Mojeek key<input type="text" name="mojeek_key" autocomplete="off" spellcheck="false"></label>
+      <label>Flickr key (needs Flickr Pro; without it, Flickr's free public feed is used)<input type="text" name="flickr_key" autocomplete="off" spellcheck="false"></label>
+      <label>Naver Client ID (NAVER API HUB, for Naver Blog search)<input type="text" name="naver_client_id" autocomplete="off" spellcheck="false"></label>
+      <label>Naver Client Secret<input type="text" name="naver_client_secret" autocomplete="off" spellcheck="false"></label>
+      <label>Tumblr key (free: tumblr.com/oauth/apps, copy the "OAuth Consumer Key")<input type="text" name="tumblr_key" autocomplete="off" spellcheck="false"></label>
+      <label>Marginalia key (empty = shared public key)<input type="text" name="marginalia_key" autocomplete="off" spellcheck="false"></label>
       <p class="hint" id="indexSize"></p>
       <div class="actions"><button class="primary" type="submit">Save settings</button><span class="status" id="settingsStatus"></span></div>
     </form>
@@ -440,16 +440,45 @@ $("#delMatches").onclick = () => {
 
 // ---- settings
 $("#concurrency").oninput = e => { $("#concWarn").hidden = !(Number(e.target.value) > 200); };
+// Saved keys are never sent back to the page. A key field stays empty, says which key
+// is saved (its last 4 characters), and is only changed when you paste a new key or
+// press Remove.
+let secretKeys = [], removeKeys = new Set();
 async function loadSettings() {
   const d = await (await fetch("/api/settings")).json();
   const f = $("#settingsForm");
-  for (const [k, v] of Object.entries(d.settings)) if (f[k]) f[k].value = k.endsWith("_key") ? (v ? "set" : "") : v;
+  secretKeys = d.secret_keys || [];
+  removeKeys = new Set();
+  for (const [k, v] of Object.entries(d.settings)) {
+    if (!f[k]) continue;
+    if (!secretKeys.includes(k)) { f[k].value = v; continue; }
+    const input = f[k], hint = d.key_hints[k];
+    input.value = "";
+    input.type = "text"; input.spellcheck = false; input.autocomplete = "off";
+    input.placeholder = hint ? "Saved. Paste a new key here to replace it." : "Paste the key here";
+    let note = input.parentElement.querySelector(".keynote");
+    if (!note) { note = document.createElement("span"); note.className = "keynote status"; input.after(note); }
+    note.innerHTML = hint
+      ? `✓ Key saved (${hint.length} characters, ends in …${esc(hint.ends)}). <a href="#" data-remove-key="${k}">Remove</a>`
+      : (k === "marginalia_key" ? "Using the shared public key." : "No key saved.");
+  }
   $("#concWarn").hidden = !(Number(f.max_concurrency.value) > 200);
   $("#indexSize").textContent = `The shared index holds ${d.indexed.toLocaleString()} images using ${d.index_mb} MB. When it passes the limit, the least recently used images are removed first.`;
 }
+document.addEventListener("click", e => {
+  const k = e.target.dataset && e.target.dataset.removeKey;
+  if (!k) return;
+  e.preventDefault();
+  removeKeys.add(k);
+  e.target.parentElement.textContent = "Will be removed when you press Save settings.";
+});
 $("#settingsForm").onsubmit = async e => {
   e.preventDefault();
   const body = Object.fromEntries(new FormData(e.target));
+  for (const k of secretKeys) {
+    if (removeKeys.has(k)) body[k] = "";
+    else if (!String(body[k] || "").trim()) delete body[k];  // empty field: keep the saved key
+  }
   const r = await fetch("/api/settings", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) });
   $("#settingsStatus").textContent = r.ok ? "Saved" : "Could not save";
   if (r.ok) loadSettings();
