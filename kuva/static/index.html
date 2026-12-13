@@ -370,6 +370,8 @@ async function pollCrawl() {
   } else if (s.state === "running") {
     $("#crawlState").textContent = "Running" + (s.current ? `: ${s.current}` : "");
     pollTimer = setTimeout(pollCrawl, 2000);
+  } else if (s.state === "cancelled") {
+    $("#crawlState").textContent = "Stopped. Everything found so far is kept.";
   } else if (s.state !== "idle") {
     $("#crawlState").textContent = `${s.state}: ${s.stop_reason || ""}`;
   }

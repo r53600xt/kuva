@@ -74,19 +74,23 @@ class Kuva:
                 rows = self.db.outdated(FINGERPRINT_VERSION, batch)
                 if not rows:
                     break
-                ims, keep, updates = [], [], []
-                for img_id, rel in rows:
-                    try:
-                        im = Image.open(self.thumbs.root / rel)
-                        im.load()
-                        ims.append(im.convert("RGB"))
-                        keep.append(img_id)
-                    except (OSError, UnidentifiedImageError):
-                        updates.append((img_id, None, None))  # no thumbnail: leave it on CLIP alone
+                def load(rows=rows):
+                    ims, keep, updates = [], [], []
+                    for img_id, rel in rows:
+                        try:
+                            im = Image.open(self.thumbs.root / rel)
+                            im.load()
+                            ims.append(im.convert("RGB"))
+                            keep.append(img_id)
+                        except (OSError, UnidentifiedImageError):
+                            updates.append((img_id, None, None))  # no thumbnail: leave it on CLIP alone
+                    return ims, keep, updates
+
+                ims, keep, updates = await asyncio.to_thread(load)
                 if ims:
                     async with self.crawler._embed_lock:
                         vis = await asyncio.to_thread(self.embedder.embed_visual, ims)
-                    dh = [dhash_hex(im) for im in ims]
+                    dh = await asyncio.to_thread(lambda: [dhash_hex(im) for im in ims])
                     updates += [(i, v, d) for i, v, d in zip(keep, vis, dh)]
                 await asyncio.to_thread(self.db.update_fingerprints, updates, FINGERPRINT_VERSION)
                 st["done"] += len(rows)
