@@ -25,7 +25,7 @@ mkdir "%WORK%"
 set "URL=https://api.github.com/repos/%REPO%/zipball/%BRANCH%"
 
 rem Public repository: no sign-in needed.
-curl -fsSL -o "%WORK%\kuva.zip" "%URL%" 2>nul
+curl -fsSL -H "Accept: application/vnd.github+json" -o "%WORK%\kuva.zip" "%URL%" 2>nul
 if not errorlevel 1 goto unpack
 
 rem Private repository: use a read-only GitHub token, asked for once.
@@ -36,6 +36,7 @@ echo  2. Repository access: Only select repositories, then pick %REPO%
 echo  3. Permissions: Contents, Read-only. Then Generate token and copy it.
 echo.
 set "TOKEN="
+echo  The token is kept in %TOKFILE% and only sent to GitHub.
 set /p TOKEN=Paste the token here and press Enter: 
 if not defined TOKEN goto failed
 if not exist "%USERPROFILE%\kuva-data" mkdir "%USERPROFILE%\kuva-data"
@@ -43,11 +44,40 @@ if not exist "%USERPROFILE%\kuva-data" mkdir "%USERPROFILE%\kuva-data"
 
 :download_with_token
 set /p TOKEN=<"%TOKFILE%"
-curl -fsSL -H "Authorization: Bearer %TOKEN%" -o "%WORK%\kuva.zip" "%URL%"
+set "AUTH=Authorization: Bearer %TOKEN%"
+set "ACCEPT=Accept: application/vnd.github+json"
+set "APIVER=X-GitHub-Api-Version: 2022-11-28"
+
+rem Check which GitHub account the token belongs to, and whether it can see the repository.
+curl -s -o "%WORK%\user.json" -w "%%{http_code}" -H "%AUTH%" -H "%ACCEPT%" -H "%APIVER%" https://api.github.com/user > "%WORK%\code.txt"
+set /p CODE=<"%WORK%\code.txt"
+if not "%CODE%"=="200" (
+    echo.
+    echo  GitHub did not accept the token ^(error %CODE%^). It may be mistyped, expired or revoked.
+    goto bad_token
+)
+set "LOGIN=unknown"
+for /f "tokens=2 delims=:," %%A in ('findstr /c:"\"login\"" "%WORK%\user.json"') do if "%LOGIN%"=="unknown" set "LOGIN=%%~A"
+set "LOGIN=%LOGIN: =%"
+set "LOGIN=%LOGIN:"=%"
+curl -s -o nul -w "%%{http_code}" -H "%AUTH%" -H "%ACCEPT%" -H "%APIVER%" "https://api.github.com/repos/%REPO%" > "%WORK%\code.txt"
+set /p CODE=<"%WORK%\code.txt"
+if not "%CODE%"=="200" (
+    echo.
+    echo  The token works, but it belongs to the GitHub account "%LOGIN%" and cannot see %REPO%.
+    echo  Make the token while signed in to GitHub as the account that owns %REPO%,
+    echo  and under "Repository access" choose "Only select repositories" and pick it.
+    goto bad_token
+)
+
+curl -fsSL -H "%AUTH%" -H "%ACCEPT%" -H "%APIVER%" -o "%WORK%\kuva.zip" "%URL%"
 if not errorlevel 1 goto unpack
 echo.
-echo  The download failed. The saved token may be wrong or expired, so it was removed.
-echo  Run update.bat again to enter a new one.
+echo  The token can see the repository, but the download still failed.
+echo  Check that the token has "Contents: Read-only" permission.
+
+:bad_token
+echo  The saved token was removed. Run update.bat again to enter a new one.
 del "%TOKFILE%" >nul 2>nul
 goto failed
 
