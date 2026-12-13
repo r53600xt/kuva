@@ -21,6 +21,13 @@ full image and the page it came from.
   version starts; the top bar shows how many are left.
 - **Crop:** drag a box on your search picture to search for only that part. Hunts
   use the same box.
+- **Matching test:** with a picture chosen, *Test matching with this picture* makes
+  10 edited copies (smaller, compressed, cropped, mirrored, black and white,
+  rotated, captioned, inside a screenshot) and shows which ones Kuva still
+  recognises, and how close anything already in the index comes. It tells you
+  whether the matching or the finding is the weak part.
+- **Hunt report:** after a hunt, the Crawl tab shows the closest pictures it saw
+  (even below the match level) and which start source led to them.
 - **Best-first hunting:** links on pages whose pictures came close are followed
   first, and a site with 40 pages and nothing close is dropped as a dead end.
 - **Dates:** each image gets the date its page says it was published (article

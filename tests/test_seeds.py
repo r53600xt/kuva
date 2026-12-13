@@ -21,9 +21,11 @@ def fake_apis(calls):
             return httpx.Response(200, json={"message": "ok", "image_id": "img123"})
         if url.host == "serpapi.com" and url.params.get("engine") == "google_lens":
             assert url.params["image_id"] == "img123"
+            if url.params.get("type") == "exact_matches":
+                return httpx.Response(200, json={"exact_matches": [{"link": "https://c.example/same"}]})
             return httpx.Response(200, json={
-                "visual_matches": [{"link": "https://a.example/p1"}, {"link": "https://b.example/p2"}],
-                "exact_matches": [{"link": "https://c.example/same"}]})
+                "visual_matches": [{"link": "https://a.example/p1", "image": "https://a.example/full.jpg"},
+                                   {"link": "https://b.example/p2"}]})
         if url.host == "serpapi.com" and url.params.get("engine") == "google_images":
             assert url.params.get("start_date") == "20100101"
             return httpx.Response(200, json={"images_results": [{"link": "https://a.example/p1"},
@@ -85,7 +87,9 @@ async def test_start_points_from_all_sources():
                                                     naver_client_id="nid", naver_client_secret="ns"),
         image=im, words=None, keyword="circle", date_from="2010-01-01", date_to=None, transport=fake_apis(calls))
     assert sp.urls[0] == "https://c.example/same"  # exact matches first
-    assert sp.counts() == {"Google Lens": 3, "Google Images": 1, "Brave Search": 2, "Mojeek": 1, "Flickr": 1,
+    lens_pictures = [d for d in sp.direct if d.source == "Google Lens"]
+    assert [(d.image_url, d.page_url) for d in lens_pictures] == [("https://a.example/full.jpg", "https://a.example/p1")]
+    assert sp.counts() == {"Google Lens": 4, "Google Images": 1, "Brave Search": 2, "Mojeek": 1, "Flickr": 1,
                            "Tumblr": 3, "Naver Blog": 2, "Openverse": 1, "Wikimedia Commons": 1, "Internet Archive": 1,
                            "Marginalia": 1}
     # Flickr pages are off limits to crawlers, so Flickr comes back as pictures with their pages.

@@ -61,6 +61,8 @@ class Target:
 # and nothing even nearly close, Kuva stops following that site's links.
 PRUNE_AFTER_PAGES = 40
 PRUNE_MARGIN = 0.12
+# How many of the closest pictures a hunt remembers for its report.
+CLOSEST_KEPT = 60
 # How strongly a page's best score moves its links forward (in link-depth units).
 LINK_SCORE_WEIGHT = 5.0
 NEUTRAL_SCORE = 0.65
@@ -88,6 +90,8 @@ class CrawlJob:
     direct: list = field(default_factory=list)
     # Posting dates a source already told us for page addresses (e.g. from a blog search API).
     known_dates: dict = field(default_factory=dict)
+    # Which source chose each start address (e.g. "Google Lens"), for the hunt report.
+    seed_sources: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -106,12 +110,18 @@ class CrawlStatus:
     current: str | None = None
     start_info: dict | None = None
     pruned_sites: int = 0            # sites dropped as dead ends during a hunt
+    # Hunt report: the closest pictures seen (even below the match level), how scores
+    # were spread, and how close each start source got.
+    closest: list = field(default_factory=list)          # [score, image id], best first
+    score_buckets: dict = field(default_factory=dict)    # "0.6–0.7" -> count
+    sources: dict = field(default_factory=dict)          # source -> {pages, images, best, matches}
     match_ids: list[int] = field(default_factory=list)
     good_hosts: dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         d = dict(self.__dict__)
         d["match_ids"] = list(self.match_ids)
+        d["closest"] = [list(x) for x in self.closest]
         d["elapsed_s"] = round(time.time() - self.started_at, 1) if self.started_at else 0
         return d
 
@@ -232,8 +242,25 @@ class Crawler:
 
     # ---- images -----------------------------------------------------------
 
+    def _source(self, origin: str) -> dict:
+        return self.status.sources.setdefault(origin, {"pages": 0, "images": 0, "best": 0.0, "matches": 0})
+
+    def _record(self, origin: str, img_id: int, score: float, matched: bool) -> None:
+        st = self.status
+        src = self._source(origin)
+        src["images"] += 1
+        src["best"] = round(max(src["best"], score), 3)
+        src["matches"] += int(matched)
+        lo = min(0.9, max(0.0, int(score * 10) / 10))
+        key = "below 0.5" if lo < 0.5 else f"{lo:.1f}–{lo + 0.1:.1f}"
+        st.score_buckets[key] = st.score_buckets.get(key, 0) + 1
+        if img_id:
+            heapq.heappush(st.closest, (round(score, 4), img_id))
+            if len(st.closest) > CLOSEST_KEPT:
+                heapq.heappop(st.closest)
+
     async def _process_images(self, client, page, job: CrawlJob,
-                              budget_bytes: float | None) -> tuple[int, float | None]:
+                              budget_bytes: float | None, origin: str = "your start addresses") -> tuple[int, float | None]:
         """Fetch, fingerprint and store a page's pictures.
 
         Returns (new matches, best score on the page, or None if it had no new pictures);
@@ -298,7 +325,10 @@ class Crawler:
             )
             self.status.images += 1
             self.status.disk_bytes += nbytes + len(vec) * 2 + (visual.shape[1] * 2 if visual is not None else 0)
-            if t and img_id and (near[i] or scores[i] >= t.threshold):
+            matched = bool(t and img_id and (near[i] or scores[i] >= t.threshold))
+            if t:
+                self._record(origin, img_id, 1.0 if near[i] else float(scores[i]), matched)
+            if matched:
                 self.status.matches += 1
                 self.status.match_ids.append(img_id)
                 self.status.good_hosts[host] = self.status.good_hosts.get(host, 0) + 1
@@ -331,6 +361,10 @@ class Crawler:
         counter = itertools.count()
         frontier: list[tuple[float, int, str, int]] = []
         queued: set[str] = set()
+        origin_of: dict[str, str] = {}
+        for s0 in job.seeds:
+            for u in expand_seed(s0):
+                origin_of.setdefault(u, job.seed_sources.get(s0, "your start addresses"))
         for s in seeds:
             heapq.heappush(frontier, (0.0, next(counter), s, 0))
             queued.add(s)
@@ -354,7 +388,7 @@ class Crawler:
                 ctype = r.headers.get("content-type", "")
                 if "html" not in ctype:
                     if ("xml" in ctype or "rss" in ctype or "atom" in ctype) and looks_like_feed(ctype, r.text):
-                        await handle_feed(r, depth)
+                        await handle_feed(r, depth, url)
                     return
                 archived = parse_archive_url(url) if is_archive_url(url) else None
                 try:
@@ -378,10 +412,13 @@ class Crawler:
                     for img in page.images:
                         img.url = archived_url(ts, img.url, "im_")
                     page.links = []  # the archive's own listing decides which captures to visit
-                _, best = await self._process_images(client, page, job, job.max_disk_mb)
+                origin = origin_of.get(url, "your start addresses")
+                if job.target is not None:
+                    self._source(origin)["pages"] += 1
+                _, best = await self._process_images(client, page, job, job.max_disk_mb, origin)
                 note_host(url, best)
                 if depth < job.max_depth:
-                    await queue_links(page.links, depth, best)
+                    await queue_links(page.links, depth, best, origin)
 
             # ---- best-first: which links to follow first, and which sites to give up on
             host_pages: dict[str, int] = defaultdict(int)
@@ -409,10 +446,12 @@ class Crawler:
                     closeness = LINK_SCORE_WEIGHT * (1.0 - (NEUTRAL_SCORE if best is None else best))
                 return depth + 1 + closeness - bonus
 
-            async def queue_links(links: list[str], depth: int, best: float | None = None) -> None:
+            async def queue_links(links: list[str], depth: int, best: float | None = None,
+                                  origin: str = "your start addresses") -> None:
                 for link in links:
                     if link in queued:
                         continue
+                    origin_of.setdefault(link, origin)
                     lhost = urlparse(link).netloc
                     if not job.follow_other_sites and lhost not in seed_hosts:
                         continue
@@ -423,23 +462,24 @@ class Crawler:
                         heapq.heappush(frontier, (priority(depth, best, lhost), next(counter), link, depth + 1))
                         cond.notify()
 
-            async def handle_feed(r: httpx.Response, depth: int) -> None:
+            async def handle_feed(r: httpx.Response, depth: int, feed_url: str) -> None:
                 try:
                     posts = parse_feed(r.text, str(r.url))
                 except Exception:
                     self.status.errors += 1
                     return
                 best_any = None
+                feed_origin = origin_of.get(str(r.url)) or origin_of.get(feed_url, "your start addresses")
                 for post in posts:
                     if post.published:
                         known_dates.setdefault(post.url, post.published)
                     if self._stop_reason(job, deadline):
                         return
-                    _, best = await self._process_images(client, post, job, job.max_disk_mb)
+                    _, best = await self._process_images(client, post, job, job.max_disk_mb, feed_origin)
                     if best is not None:
                         best_any = best if best_any is None else max(best_any, best)
                     if depth < job.max_depth:
-                        await queue_links([post.url], depth, best)
+                        await queue_links([post.url], depth, best, feed_origin)
                 note_host(str(r.url), best_any)
 
             async def add_direct() -> None:
@@ -453,7 +493,8 @@ class Crawler:
                         page = PageInfo(url=item.page_url, title=item.title, published=item.published,
                                         date_source="page" if item.published else None,
                                         images=[FoundImage(item.image_url, item.title)])
-                        await self._process_images(client, page, job, job.max_disk_mb)
+                        await self._process_images(client, page, job, job.max_disk_mb,
+                                                   getattr(item, "source", "") or "pictures from sources")
                 await asyncio.gather(*(one(i) for i in job.direct))
 
             async def add_wayback() -> None:
@@ -462,6 +503,7 @@ class Crawler:
                     for u in await self._wayback_captures(client, job):
                         if u not in queued:
                             queued.add(u)
+                            origin_of.setdefault(u, "Internet Archive copies")
                             async with cond:
                                 heapq.heappush(frontier, (0.5, next(counter), u, job.max_depth))
                                 cond.notify()
@@ -506,6 +548,7 @@ class Crawler:
                 self.status.stop_reason = f"{type(e).__name__}: {e}"
             finally:
                 self.status.current = None
+                self.status.closest.sort(reverse=True)
                 enforce_cap(self.db, self.thumbs, self.settings.shared_cap_mb * 1_000_000,
                             protect=set(self.status.match_ids))
         return self.status

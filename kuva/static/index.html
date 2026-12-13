@@ -56,6 +56,11 @@
   .pager button:disabled { opacity:.4; cursor:default; }
   .pager input { width:70px; text-align:center; }
   .hint { color:var(--muted); font-size:13px; grid-column: 1 / -1; margin:0; }
+  .report { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin-top:14px; }
+  .report table { border-collapse:collapse; font-size:13px; margin-top:8px; }
+  .report td, .report th { padding:3px 12px 3px 0; text-align:left; }
+  .report .ok { color:var(--accent); } .report .no { color:var(--exact); }
+  h3 { font-size:15px; margin:22px 0 4px; }
   .cropwrap { position:relative; display:inline-block; overflow:hidden; border-radius:4px; cursor:crosshair; touch-action:none; line-height:0; }
   .cropwrap img { max-height:220px; max-width:320px; display:block; user-select:none; -webkit-user-drag:none; }
   #cropBox { position:absolute; border:2px solid #fff; outline:1px solid rgba(0,0,0,.6); box-shadow:0 0 0 9999px rgba(0,0,0,.45); pointer-events:none; }
@@ -95,11 +100,13 @@
       <div class="actions">
         <button class="primary" type="submit">Search</button>
         <button class="secondary" type="button" id="huntBtn" hidden>Hunt for more on the web…</button>
+        <button class="secondary" type="button" id="testBtn" hidden>Test matching with this picture</button>
         <button class="secondary" type="button" id="delShown" hidden>Delete results on this page</button>
         <button class="secondary" type="button" id="delAll" hidden>Delete all results</button>
         <span class="status" id="searchStatus"></span>
       </div>
     </form>
+    <div class="report" id="testReport" hidden></div>
     <div class="pager" id="pagerTop"></div>
     <div class="grid" id="results"></div>
     <div class="pager" id="pagerBottom"></div>
@@ -129,6 +136,12 @@
     <p class="status" id="startInfo"></p>
     <div class="stats" id="crawlStats"></div>
     <div class="grid" id="matches"></div>
+    <div id="closestWrap" hidden>
+      <h3>Closest pictures this hunt saw</h3>
+      <p class="status">Including ones below the match level, so you can see how close the hunt got. <span id="closestNote"></span></p>
+      <div class="report" id="sourceReport"></div>
+      <div class="grid" id="closest"></div>
+    </div>
   </section>
 
   <section id="settings">
@@ -177,6 +190,7 @@ function showPreview() {
   if (f) p.src = URL.createObjectURL(f);
   $("#cropWrap").hidden = !f;
   $("#clearImg").hidden = !f;
+  $("#testBtn").hidden = !f;
   $("#dropHint").textContent = f ? "Drag on the picture to search only part of it." : "Leave empty to search by words only.";
   crop = null; drawCrop();
 }
@@ -287,6 +301,28 @@ document.addEventListener("change", e => {
 $("#searchForm").onsubmit = e => { e.preventDefault(); runSearch(queryForm(), 0); };
 $("#huntBtn").onclick = () => { document.querySelector('nav button[data-tab="crawl"]').click(); $("#useLast").checked = true; };
 
+// ---- matching test
+$("#testBtn").onclick = async () => {
+  if (!file.files[0]) return;
+  const box = $("#testReport");
+  box.hidden = false; box.innerHTML = "Testing: making 10 edited copies of your picture and scoring them…";
+  const body = new FormData();
+  body.set("image", file.files[0]);
+  body.set("crop", $("#cropInput").value);
+  const r = await fetch("/api/diagnose", { method: "POST", body });
+  const d = await r.json();
+  if (!r.ok) { box.textContent = d.detail || "The test failed."; return; }
+  const ix = d.index;
+  box.innerHTML = `<b>${esc(d.verdict)}</b>
+    <table><tr><th>Edited copy</th><th>Score</th><th>Counted as a match?</th><th>Indexed pictures scoring higher</th></tr>
+    ${d.copies.map(c => `<tr><td>${esc(c.edit)}</td><td>${c.same_picture ? "same picture" : c.score.toFixed(2)}</td>
+      <td class="${c.matched ? "ok" : "no"}">${c.matched ? "yes" : "no"}</td><td>${c.indexed_images_scoring_higher.toLocaleString()}</td></tr>`).join("")}</table>
+    <p class="status">Match level (similarity setting): ${d.threshold}. Visual model (DINOv2): ${d.visual_model_on ? "on" : "off"}.
+    Index: ${ix.images.toLocaleString()} pictures, ${ix.close.toLocaleString()} close to yours; best scores ${ix.best_scores.map(x => x.toFixed(2)).join(", ") || "none"};
+    a typical picture scores ${ix.typical_score ?? "–"}, the top 1% ${ix.top_1_percent_score ?? "–"}.
+    ${d.reindex && d.reindex.running ? `Older pictures are still being updated (${d.reindex.left} left), so their scores may change.` : ""}</p>`;
+};
+
 // ---- crawl
 $("#crawlForm").onsubmit = async e => {
   e.preventDefault();
@@ -335,7 +371,21 @@ async function pollCrawl() {
     $("#matches").innerHTML = m.results.map(card).join("");
   }
   $("#delMatches").hidden = !s.matches;
+  if (s.closest && s.closest.length && s.state !== "running") showClosest();
   refreshCount();
+}
+
+async function showClosest() {
+  const d = await (await fetch("/api/crawl/closest")).json();
+  $("#closestWrap").hidden = !d.results.length;
+  $("#closest").innerHTML = d.results.map(card).join("");
+  const rows = Object.entries(d.sources).sort((a, b) => b[1].best - a[1].best);
+  const buckets = Object.entries(d.score_buckets).sort().reverse().map(([k, v]) => `${k}: ${v.toLocaleString()}`).join(" · ");
+  $("#sourceReport").innerHTML = `<b>Where the pictures came from</b> (match level ${d.threshold})
+    <table><tr><th>Start source</th><th>Pages</th><th>Pictures</th><th>Closest</th><th>Matches</th></tr>
+    ${rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.pages.toLocaleString()}</td><td>${v.images.toLocaleString()}</td>
+      <td class="${v.best >= d.threshold ? "ok" : ""}">${v.best.toFixed(2)}</td><td>${v.matches}</td></tr>`).join("")}</table>
+    <p class="status">How close all pictures were: ${buckets}</p>`;
 }
 
 // ---- deleting

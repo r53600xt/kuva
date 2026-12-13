@@ -90,6 +90,19 @@ class SearchIndex:
                 self._hash_arrays = (*hashes_to_arrays(self._m.phashes), *hashes_to_arrays(self._m.dhashes))
                 self._version = self.db.version
 
+    def picture_scores(self, fp: Fingerprint) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """(ids, picture score, near copy) of every indexed image against one picture."""
+        self._refresh()
+        m = self._m
+        if len(m.ids) == 0:
+            return m.ids, np.zeros(0, np.float32), np.zeros(0, bool)
+        vis = None
+        if fp.visual is not None and m.visual is not None and m.visual.shape[1] == len(fp.visual):
+            vis = similarities(m.visual, fp.visual)
+        scores = np.asarray(picture_score(similarities(m.clip, fp.clip), vis), dtype=np.float32)
+        near = near_copies(fp, *self._hash_arrays, self.exact_distance, vis)
+        return m.ids, scores, near
+
     def search(self, q: Query) -> list[Result]:
         """First page of results, as many as `q.limit` (all when it is None)."""
         return self.search_page(q, offset=0, page_size=q.limit or 10**9)[0]

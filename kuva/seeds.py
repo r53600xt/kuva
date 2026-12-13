@@ -136,23 +136,44 @@ def _jpeg_under_limit(image: Image.Image, limit: int = UPLOAD_LIMIT) -> bytes:
         side = int(side * 0.7)
 
 
-async def lens_pages(client: httpx.AsyncClient, key: str, image: Image.Image, keyword: str | None) -> list[str]:
+async def lens_pages(client: httpx.AsyncClient, key: str, image: Image.Image,
+                     keyword: str | None) -> tuple[list[DirectImage], list[str]]:
+    """Google Lens through SerpApi: the pictures Google finds similar or identical.
+
+    Uses two searches of the monthly allowance: exact matches (pages that show this very
+    picture) and visual matches. Each found picture is handed over directly, so Kuva
+    fingerprints it even when its page can't be crawled, and its page is crawled too.
+    """
     up = await client.post(SERPAPI_UPLOAD, data={"api_key": key},
                            files={"image": ("query.jpg", _jpeg_under_limit(image), "image/jpeg")})
     up.raise_for_status()
     image_id = up.json().get("image_id")
     if not image_id:
         raise RuntimeError(up.json().get("error", "upload failed"))
-    params = {"engine": "google_lens", "image_id": image_id, "api_key": key}
-    if keyword:
-        params["q"] = keyword
-    r = await client.get(SERPAPI_SEARCH, params=params)
-    r.raise_for_status()
-    data = r.json()
-    if "error" in data:
-        raise RuntimeError(data["error"])
-    items = data.get("exact_matches", []) + data.get("visual_matches", [])
-    return [i["link"] for i in items if i.get("link")]
+    pictures: list[DirectImage] = []
+    pages: list[str] = []
+    for kind, key_name in (("exact_matches", "exact_matches"), ("all", "visual_matches")):
+        params = {"engine": "google_lens", "image_id": image_id, "api_key": key, "type": kind}
+        if keyword and kind == "all":
+            params["q"] = keyword
+        r = await client.get(SERPAPI_SEARCH, params=params)
+        r.raise_for_status()
+        data = r.json()
+        if "error" in data:
+            if pages or pictures:
+                break  # e.g. no exact matches: keep what we have
+            if kind == "exact_matches":
+                continue
+            raise RuntimeError(data["error"])
+        for item in data.get(key_name, []):
+            link = item.get("link")
+            if not link:
+                continue
+            pages.append(link)
+            img = item.get("image") or item.get("thumbnail")
+            if img and img.startswith(("http://", "https://")):
+                pictures.append(DirectImage(img, link, item.get("title") or None))
+    return pictures, pages
 
 
 async def google_images_pages(client: httpx.AsyncClient, key: str, query: str,
@@ -460,6 +481,10 @@ async def find_start_points(
         # Sources that look at the picture itself come first, then text searches.
         if key and image is not None:
             take(await run("Google Lens", lens_pages(client, key, image, keyword)))
+        elif image is not None:
+            sp.notes.append("Without a SerpApi key nothing searches by the picture itself, so start points "
+                            "come from words only and close copies are found mostly by luck. A free SerpApi "
+                            "account (250 searches a month) is enough for about 125 hunts.")
         if query:
             jobs = []
             if key:
