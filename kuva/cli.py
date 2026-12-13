@@ -34,7 +34,7 @@ def main(argv: list[str] | None = None) -> None:
     h.add_argument("image", nargs="?", help="image file to look for")
     h.add_argument("--words", default=None, help="describe what to look for (when there is no image)")
     h.add_argument("--keyword", default=None)
-    h.add_argument("--image-weight", type=float, default=50,
+    h.add_argument("--image-weight", type=float, default=80,
                    help="with both an image and --words: 100 = only the picture counts, 0 = only the words")
     h.add_argument("--from", dest="date_from", default=None, help="posted online from, YYYY-MM-DD")
     h.add_argument("--to", dest="date_to", default=None, help="posted online to, YYYY-MM-DD")
@@ -110,15 +110,16 @@ async def _hunt(kuva, args) -> None:
 
     from .crawler import CrawlJob, Target
     from .seeds import find_start_points
-    from .storage import perceptual_hash
+    from .match import fingerprint
 
     if not args.image and not args.words:
         raise SystemExit("Give an image file or --words.")
     image = Image.open(args.image) if args.image else None
-    vector = phash = text_vector = None
+    fp = text_vector = None
     if image is not None:
         image.load()
-        vector, phash = kuva.embedder.embed_images([image])[0], perceptual_hash(image)
+        image = image.convert("RGB")
+        fp = fingerprint(kuva.embedder, image)
     if args.words:
         text_vector = kuva.embedder.embed_text(args.words)
     seeds = [x if x.startswith(("http://", "https://")) else "https://" + x for x in args.start]
@@ -143,7 +144,8 @@ async def _hunt(kuva, args) -> None:
     job = CrawlJob(seeds=seeds, max_pages=args.max_pages, max_hours=args.hours, max_depth=args.depth,
                    follow_other_sites=args.other_sites, max_results=args.max_results,
                    max_disk_mb=args.max_disk_mb, start_info=info,
-                   target=Target(vector=vector, phash=phash, text_vector=text_vector,
+                   target=Target(fp=fp, vector=fp.clip if fp else None, phash=fp.phash if fp else None,
+                                 text_vector=text_vector,
                                  image_weight=args.image_weight / 100, threshold=s.similarity_threshold,
                                  exact_distance=s.exact_hash_distance),
                    use_wayback=args.wayback, wayback_from=args.date_from, wayback_to=args.date_to,
