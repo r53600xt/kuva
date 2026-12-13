@@ -30,6 +30,21 @@ def main(argv: list[str] | None = None) -> None:
     c.add_argument("--wayback-from", default=None, help="archive date range start, YYYY-MM-DD")
     c.add_argument("--wayback-to", default=None, help="archive date range end, YYYY-MM-DD")
 
+    h = sub.add_parser("hunt", help="hunt the web for an image (or words), choosing start points automatically")
+    h.add_argument("image", nargs="?", help="image file to look for")
+    h.add_argument("--words", default=None, help="describe what to look for (when there is no image)")
+    h.add_argument("--keyword", default=None)
+    h.add_argument("--from", dest="date_from", default=None, help="posted online from, YYYY-MM-DD")
+    h.add_argument("--to", dest="date_to", default=None, help="posted online to, YYYY-MM-DD")
+    h.add_argument("--start", nargs="*", default=[], help="start addresses (default: choose automatically)")
+    h.add_argument("--hours", type=float, default=None)
+    h.add_argument("--max-results", type=int, default=None)
+    h.add_argument("--max-disk-mb", type=float, default=None)
+    h.add_argument("--max-pages", type=int, default=20000)
+    h.add_argument("--depth", type=int, default=3)
+    h.add_argument("--other-sites", action="store_true")
+    h.add_argument("--wayback", action="store_true", help="also crawl archived copies for the date range")
+
     args = p.parse_args(argv)
 
     from .app import Kuva
@@ -45,6 +60,8 @@ def main(argv: list[str] | None = None) -> None:
         if not args.no_browser:
             webbrowser.open(url)
         uvicorn.run(create_app(kuva), host="127.0.0.1", port=args.port, log_level="warning")
+    elif args.cmd == "hunt":
+        asyncio.run(_hunt(kuva, args))
     else:
         from .crawler import CrawlJob
 
@@ -68,6 +85,57 @@ def main(argv: list[str] | None = None) -> None:
             asyncio.run(run())
         except KeyboardInterrupt:
             print("\nStopped.")
+
+
+async def _hunt(kuva, args) -> None:
+    from PIL import Image
+
+    from .crawler import CrawlJob, Target
+    from .seeds import find_start_points
+    from .storage import perceptual_hash
+
+    if not args.image and not args.words:
+        raise SystemExit("Give an image file or --words.")
+    image = Image.open(args.image) if args.image else None
+    if image is not None:
+        image.load()
+        vector, phash = kuva.embedder.embed_images([image])[0], perceptual_hash(image)
+    else:
+        vector, phash = kuva.embedder.embed_text(args.words), None
+    seeds = [x if x.startswith(("http://", "https://")) else "https://" + x for x in args.start]
+    info = None
+    if not seeds:
+        print("Finding start points…")
+        sp = await find_start_points(embedder=kuva.embedder, settings=kuva.settings, image=image,
+                                     words=args.words, keyword=args.keyword,
+                                     date_from=args.date_from, date_to=args.date_to)
+        if sp.description:
+            print("Kuva sees:", ", ".join(sp.description))
+        for note in sp.notes:
+            print(note)
+        print("Start points:", ", ".join(f"{v} from {k}" for k, v in sp.counts().items()) or "none")
+        if not sp.urls:
+            raise SystemExit("No start points found; give some with --start.")
+        seeds = sp.urls
+        info = {"description": sp.description, "counts": sp.counts(), "notes": sp.notes}
+    s = kuva.settings
+    job = CrawlJob(seeds=seeds, max_pages=args.max_pages, max_hours=args.hours, max_depth=args.depth,
+                   follow_other_sites=args.other_sites, max_results=args.max_results,
+                   max_disk_mb=args.max_disk_mb, start_info=info,
+                   target=Target(vector=vector, phash=phash, threshold=s.similarity_threshold,
+                                 exact_distance=s.exact_hash_distance),
+                   use_wayback=args.wayback, wayback_from=args.date_from, wayback_to=args.date_to)
+    task = asyncio.create_task(kuva.crawler.run(job))
+    try:
+        while not task.done():
+            st = kuva.crawler.status
+            print(f"\rpages {st.pages}  images {st.images}  matches {st.matches}", end="", flush=True)
+            await asyncio.sleep(2)
+    except asyncio.CancelledError:
+        kuva.crawler.cancel()
+        await task
+    st = task.result()
+    print(f"\nDone: {st.stop_reason}. {st.matches} matches. Open `kuva serve` and search with the same image to see them.")
 
 
 if __name__ == "__main__":

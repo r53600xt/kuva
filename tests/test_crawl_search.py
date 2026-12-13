@@ -95,3 +95,22 @@ async def test_follow_other_sites(env):
     await Crawler(db, thumbs, emb, settings, transport=web.transport).run(
         CrawlJob(seeds=["https://ex.com/"], follow_other_sites=True))
     assert "https://other.org/x" in web.requests
+
+
+async def test_browse_and_pages(env):
+    settings, db, thumbs, emb = env
+    await Crawler(db, thumbs, emb, settings, transport=site().transport).run(CrawlJob(seeds=["https://ex.com/"]))
+    idx = SearchIndex(db)
+    everything, total = idx.search_page(Query(), offset=0, page_size=2)
+    assert total == 3 and len(everything) == 2
+    assert everything[0].id > everything[1].id  # newest first
+    rest, total2 = idx.search_page(Query(), offset=2, page_size=2)
+    assert total2 == 3 and len(rest) == 1
+    assert {r.id for r in everything + rest} == {1, 2, 3}
+    assert everything[0].similarity is None
+    capped, t = idx.search_page(Query(limit=2), offset=0, page_size=200)
+    assert t == 2 and len(capped) == 2
+    undated_hidden, t = idx.search_page(Query(date_from="2015-01-01", include_undated=False))
+    assert t == 3  # all three have dates
+    none, t = idx.search_page(Query(date_from="2030-01-01", include_undated=False))
+    assert t == 0 and none == []

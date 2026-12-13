@@ -59,6 +59,8 @@ class CrawlJob:
     wayback_from: str | None = None   # ISO date
     wayback_to: str | None = None     # ISO date
     wayback_pages_per_site: int = 2000
+    # Shown in the status: how the start points were chosen (automatic start points).
+    start_info: dict | None = None
 
 
 @dataclass
@@ -75,6 +77,7 @@ class CrawlStatus:
     archived_pages: int = 0
     throttled: int = 0
     current: str | None = None
+    start_info: dict | None = None
     match_ids: list[int] = field(default_factory=list)
     good_hosts: dict[str, int] = field(default_factory=dict)
 
@@ -179,7 +182,12 @@ class Crawler:
 
     async def _wayback_captures(self, client: httpx.AsyncClient, job: CrawlJob) -> list[str]:
         urls: list[str] = []
+        hosts: list[str] = []
         for seed in job.seeds:
+            h = urlparse(seed).netloc
+            if h and h not in hosts:
+                hosts.append(h)
+        for seed in hosts[:10]:  # the archive is slow; only the first sites' history
             q = cdx_query_url(seed, job.wayback_from, job.wayback_to, job.wayback_pages_per_site)
             r = await self._get(client, q, MAX_PAGE_BYTES * 4)
             if r is None:
@@ -256,7 +264,7 @@ class Crawler:
         return None
 
     async def run(self, job: CrawlJob) -> CrawlStatus:
-        self.status = CrawlStatus(state="running", started_at=time.time())
+        self.status = CrawlStatus(state="running", started_at=time.time(), start_info=job.start_info)
         self._cancel.clear()
         deadline = time.monotonic() + job.max_hours * 3600 if job.max_hours else None
         seed_hosts = {urlparse(s).netloc for s in job.seeds}
@@ -271,8 +279,10 @@ class Crawler:
         wayback_pending = job.use_wayback
 
         headers = {"User-Agent": self.settings.user_agent}
+        n = max(1, self.settings.max_concurrency)
+        limits = httpx.Limits(max_connections=n + 10, max_keepalive_connections=min(n, 200))
         async with httpx.AsyncClient(headers=headers, follow_redirects=True, timeout=20.0,
-                                     transport=self.transport) as client:
+                                     limits=limits, transport=self.transport) as client:
 
             async def handle(url: str, depth: int) -> None:
                 self.status.current = url

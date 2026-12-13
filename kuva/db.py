@@ -134,6 +134,28 @@ class Database:
                     out[r[0]] = ImageRow(*r)
         return out
 
+    def filter_ids(self, keyword_words: list[str], date_from: str | None, date_to: str | None,
+                   include_undated: bool) -> np.ndarray:
+        """Ids of images that pass the keyword and posted-online date filters."""
+        where, args = [], []
+        for w in keyword_words:
+            where.append("(COALESCE(alt,'') || ' ' || COALESCE(page_title,'') || ' ' || page_url) LIKE ?")
+            args.append(f"%{w}%")
+        if date_from or date_to:
+            cond, cargs = [], []
+            if date_from:
+                cond.append("published >= ?")
+                cargs.append(date_from)
+            if date_to:
+                cond.append("published <= ?")
+                cargs.append(date_to)
+            dated = "(published IS NOT NULL AND " + " AND ".join(cond) + ")"
+            where.append(f"({dated} OR published IS NULL)" if include_undated else dated)
+            args.extend(cargs)
+        sql = "SELECT id FROM images" + (" WHERE " + " AND ".join(where) if where else "")
+        with self.lock:
+            return np.array([r[0] for r in self.conn.execute(sql, args)], dtype=np.int64)
+
     def touch(self, ids: list[int]) -> None:
         if not ids:
             return

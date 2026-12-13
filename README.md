@@ -35,52 +35,58 @@ full image and the page it came from.
   images per night. If the archive asks Kuva to slow down, it pauses for about 5 minutes.
 - Any site that answers "too many requests" is paused automatically.
 
-Coming next: automatic start points using image descriptions, Common Crawl,
-Wikimedia Commons and SerpApi (stage 3).
+- **Automatic start points (stage 3):** leave the start addresses empty after a search
+  and Kuva picks them itself. It describes your image with CLIP (shown as *Kuva sees:
+  …*), then asks Google Lens for pages that already show similar images, Google Images
+  for pages matching the description, your keyword and date range, and Wikimedia Commons
+  for freely licensed photos. Google Lens and Google Images need a free
+  [SerpApi](https://serpapi.com) key in Settings (250 searches a month; one hunt uses
+  about 3). Without a key only Wikimedia Commons is used. The crawler then favours the
+  sites that produce matches. Archive crawling covers the first 10 sites found.
 
 ## Setup on Windows
 
-1. Install **Python 3.11 or 3.12** from [python.org](https://www.python.org/downloads/)
-   and tick "Add python.exe to PATH" during install.
-2. Open **PowerShell** in the folder where you cloned this repository and create a
-   virtual environment:
+1. Install Python from [python.org](https://www.python.org/downloads/) and tick
+   "Add python.exe to PATH" on the first install screen. Any version from 3.11 up works.
+2. Download this repository (green *Code* button, then *Download ZIP*) and unzip it.
+3. Double-click **start.bat** in the unzipped folder.
 
-   ```powershell
-   py -m venv .venv
-   .venv\Scripts\Activate.ps1
-   ```
+The first run sets everything up (about 3 GB, 5 to 15 minutes), including the
+graphics-card version of PyTorch. After that, double-clicking start.bat opens Kuva in
+your browser at `http://127.0.0.1:8765` within seconds. Close the black window to stop
+it. If setup stops with an error, run start.bat again and it continues where it stopped.
 
-3. Install PyTorch with CUDA support for your RTX card. Use the install command that
-   [pytorch.org's Get Started page](https://pytorch.org/get-started/locally/) gives
-   you for *Windows, Pip, Python, CUDA*. It looks like:
+Data (index, thumbnails and settings) is kept in `C:\Users\<you>\kuva-data`, outside
+the program folder, so updates never touch it.
 
-   ```powershell
-   pip install torch --index-url https://download.pytorch.org/whl/cu126
-   ```
+## Updating
 
-4. Install Kuva with CLIP:
+Double-click **update.bat**, then start.bat. The update downloads the latest version
+of the `main` branch and copies it over the program folder, leaving the installed
+environment (`.venv`) and your data alone; start.bat then installs anything new the
+update needs. While the repository is private, the first update asks once for a
+read-only GitHub token (the window explains how to make one) and keeps it in
+`kuva-data\github-token.txt`. To follow another branch, put its name in a file
+called `branch.txt` next to update.bat.
 
-   ```powershell
-   pip install -e ".[clip]"
-   ```
+<details><summary>Manual setup instead of start.bat</summary>
 
-   The first start downloads the CLIP model (about 1.7 GB) once.
+```powershell
+py -m venv .venv
+.venv\Scripts\python -m pip install torch --index-url https://download.pytorch.org/whl/cu128
+.venv\Scripts\python -m pip install -e ".[clip]"
+.venv\Scripts\python -m kuva serve
+```
 
-5. Start it:
-
-   ```powershell
-   kuva serve
-   ```
-
-   Your browser opens at `http://127.0.0.1:8765`. Data (index and thumbnails) is kept
-   in `C:\Users\<you>\kuva-data`; use `kuva --data D:\kuva-data serve` to put it on
-   another drive.
+Use `.venv\Scripts\python -m kuva --data D:\kuva-data serve` to keep the data on another drive.
+</details>
 
 You can also crawl from the command line without the app:
 
 ```powershell
-kuva crawl https://example.com/gallery --hours 8 --depth 4 --max-disk-mb 5000
-kuva crawl example.com --wayback-from 2010-01-01 --wayback-to 2014-12-31 --hours 8
+.venv\Scripts\python -m kuva crawl https://example.com/gallery --hours 8 --depth 4 --max-disk-mb 5000
+.venv\Scripts\python -m kuva crawl example.com --wayback-from 2010-01-01 --wayback-to 2014-12-31 --hours 8
+.venv\Scripts\python -m kuva hunt C:\Pictures\boat.jpg --from 2012-01-01 --to 2016-12-31 --hours 8 --max-results 300
 ```
 
 ## Using it
@@ -90,7 +96,8 @@ kuva crawl example.com --wayback-from 2010-01-01 --wayback-to 2014-12-31 --hours
 2. **Search tab:** choose or drop an image (or type a description), optionally a
    keyword and a date range, and press *Search*.
 3. Press *Hunt for more on the web…* to go back to the Crawl tab with "hunt for my last
-   search image" ticked; the matches appear under the crawl stats as they are found.
+   search image" ticked. Leave the start addresses empty to let Kuva choose, set your
+   limits, and start. Matches appear under the crawl stats as they are found.
 
 ## Development
 
