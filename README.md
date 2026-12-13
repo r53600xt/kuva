@@ -19,6 +19,11 @@ full image and the page it came from.
   Copies are labelled *same picture*. Images indexed before version 0.5 get the
   DINOv2 fingerprint in the background from their thumbnails the first time the new
   version starts; the top bar shows how many are left.
+- **Words as a requirement:** with "Pictures must show what I typed" (on by
+  default), typing *car* keeps only pictures where CLIP sees a car among the few
+  main things in view, judged from the picture itself, not the page text. Your
+  search picture then ranks those at full strength. Hunts keep only such pictures.
+  Untick it to blend words and picture with the slider instead.
 - **Crop:** drag a box on your search picture to search for only that part. Hunts
   use the same box.
 - **Matching test:** with a picture chosen, *Test matching with this picture* makes
