@@ -126,6 +126,9 @@ class CrawlRequest(BaseModel):
     wayback_from: str | None = None
     wayback_to: str | None = None
     wayback_pages_per_site: int = 2000
+    date_from: str | None = None
+    date_to: str | None = None
+    keep_undated: bool = True
 
 
 def create_app(kuva: Kuva) -> FastAPI:
@@ -206,8 +209,9 @@ def create_app(kuva: Kuva) -> FastAPI:
         job = CrawlJob(seeds=seeds, max_pages=req.max_pages, max_hours=req.max_hours,
                        max_depth=req.max_depth, follow_other_sites=req.follow_other_sites,
                        max_results=req.max_results, max_disk_mb=req.max_disk_mb, target=target,
-                       use_wayback=req.use_wayback, wayback_from=req.wayback_from or None,
-                       wayback_to=req.wayback_to or None, wayback_pages_per_site=req.wayback_pages_per_site)
+                       use_wayback=req.use_wayback, wayback_from=req.wayback_from or req.date_from or None,
+                       wayback_to=req.wayback_to or req.date_to or None, wayback_pages_per_site=req.wayback_pages_per_site,
+                       date_from=req.date_from or None, date_to=req.date_to or None, keep_undated=req.keep_undated)
         if not auto:
             kuva.crawl_task = asyncio.create_task(kuva.crawler.run(job))
             return {"started": True, "seeds": seeds, "hunting": target is not None, "auto": False}

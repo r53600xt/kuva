@@ -70,6 +70,21 @@ class Target:
 # and nothing even nearly close, Kuva stops following that site's links.
 PRUNE_AFTER_PAGES = 40
 PRUNE_MARGIN = 0.12
+# A site with this many dated pages, all newer than the window and none inside it,
+# is treated as too new and skipped.
+TOO_NEW_AFTER_PAGES = 8
+RDAP_URL = "https://rdap.org/domain/"
+SECOND_LEVELS = {"co", "com", "net", "org", "ac", "gov", "edu", "ne", "or", "go", "gv", "nom"}
+
+
+def registered_domain(host: str) -> str:
+    """example.co.uk from www.example.co.uk; a rough rule, good enough for age checks."""
+    labels = host.lower().split(":")[0].strip(".").split(".")
+    if len(labels) >= 3 and labels[-2] in SECOND_LEVELS and len(labels[-1]) == 2:
+        return ".".join(labels[-3:])
+    return ".".join(labels[-2:])
+
+
 # How many of the closest pictures a hunt remembers for its report.
 CLOSEST_KEPT = 60
 # How strongly a page's best score moves its links forward (in link-depth units).
@@ -101,6 +116,21 @@ class CrawlJob:
     known_dates: dict = field(default_factory=dict)
     # Which source chose each start address (e.g. "Google Lens"), for the hunt report.
     seed_sources: dict = field(default_factory=dict)
+    # Posted-online window for the crawl itself. Pictures on pages dated outside it are
+    # skipped, and so are sites whose domain was registered after it ends. Pages with no
+    # date are kept unless keep_undated is off (most pages carry no date).
+    date_from: str | None = None   # ISO date
+    date_to: str | None = None     # ISO date
+    keep_undated: bool = True
+    check_domain_age: bool = True
+
+    def date_filter(self) -> bool:
+        return bool(self.date_from or self.date_to)
+
+    def in_range(self, d: str | None) -> bool:
+        if not d:
+            return self.keep_undated
+        return (not self.date_from or d >= self.date_from) and (not self.date_to or d <= self.date_to)
 
 
 @dataclass
@@ -119,6 +149,8 @@ class CrawlStatus:
     current: str | None = None
     start_info: dict | None = None
     pruned_sites: int = 0            # sites dropped as dead ends during a hunt
+    skipped_by_date: int = 0         # pages whose pictures were skipped: dated outside the window
+    sites_too_new: int = 0           # sites skipped: registered, or all pages dated, after the window
     # Hunt report: the closest pictures seen (even below the match level), how scores
     # were spread, and how close each start source got.
     closest: list = field(default_factory=list)          # [score, image id], best first
@@ -150,6 +182,8 @@ class Crawler:
         self._host_next: dict[str, float] = defaultdict(float)
         self._host_delay: dict[str, float] = {}
         self._embed_lock = asyncio.Lock()
+        self._domain_dates: dict[str, str | None] = {}
+        self._domain_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
     def cancel(self) -> None:
         self._cancel.set()
@@ -252,6 +286,28 @@ class Crawler:
         return urls
 
     # ---- images -----------------------------------------------------------
+
+    async def _domain_registered(self, client: httpx.AsyncClient, host: str) -> str | None:
+        """When the site's domain was registered (ISO date), from RDAP. None if unknown."""
+        domain = registered_domain(host)
+        if domain in self._domain_dates:
+            return self._domain_dates[domain]
+        lock = self._domain_locks[domain]
+        async with lock:
+            if domain in self._domain_dates:
+                return self._domain_dates[domain]
+            found = None
+            try:
+                r = await client.get(RDAP_URL + domain, headers={"Accept": "application/rdap+json"}, timeout=15.0)
+                if r.status_code == 200:
+                    for ev in r.json().get("events", []):
+                        if ev.get("eventAction") == "registration":
+                            found = parse_date(ev.get("eventDate"))
+                            break
+            except (httpx.HTTPError, ValueError):
+                pass
+            self._domain_dates[domain] = found
+            return found
 
     def _source(self, origin: str) -> dict:
         return self.status.sources.setdefault(origin, {"pages": 0, "images": 0, "best": 0.0, "matches": 0})
@@ -396,6 +452,16 @@ class Crawler:
 
             async def handle(url: str, depth: int) -> None:
                 self.status.current = url
+                host = urlparse(url).netloc
+                if host in pruned:
+                    return
+                if job.date_to and job.check_domain_age and host != ARCHIVE_HOST:
+                    registered = await self._domain_registered(client, host)
+                    if registered and registered > job.date_to:
+                        if host not in pruned:
+                            pruned.add(host)
+                            self.status.sites_too_new += 1
+                        return
                 r = await self._get(client, url, MAX_PAGE_BYTES)
                 self.db.mark_page(url)
                 self.status.pages += 1
@@ -431,6 +497,13 @@ class Crawler:
                 origin = origin_of.get(url, "your start addresses")
                 if job.target is not None:
                     self._source(origin)["pages"] += 1
+                if job.date_filter():
+                    note_page_date(host, page.published)
+                    if not job.in_range(page.published):
+                        # Dated outside the window: don't download its pictures, but its
+                        # links may still lead to pages from the right time.
+                        self.status.skipped_by_date += 1
+                        page.images = []
                 _, best = await self._process_images(client, page, job, job.max_disk_mb, origin)
                 note_host(url, best)
                 if depth < job.max_depth:
@@ -440,6 +513,21 @@ class Crawler:
             host_pages: dict[str, int] = defaultdict(int)
             host_best: dict[str, float] = defaultdict(float)
             pruned: set[str] = set()
+
+            dated_in: dict[str, int] = defaultdict(int)
+            dated_after: dict[str, int] = defaultdict(int)
+
+            def note_page_date(h: str, d: str | None) -> None:
+                """A site whose dated pages are all newer than the window is too new."""
+                if not d or not job.date_to or h == ARCHIVE_HOST:
+                    return
+                if d > job.date_to:
+                    dated_after[h] += 1
+                else:
+                    dated_in[h] += 1
+                if dated_after[h] >= TOO_NEW_AFTER_PAGES and not dated_in[h] and h not in pruned:
+                    pruned.add(h)
+                    self.status.sites_too_new += 1
 
             def note_host(url: str, best: float | None) -> None:
                 if job.target is None or best is None:
@@ -491,6 +579,11 @@ class Crawler:
                         known_dates.setdefault(post.url, post.published)
                     if self._stop_reason(job, deadline):
                         return
+                    if job.date_filter():
+                        note_page_date(urlparse(post.url).netloc, post.published)
+                        if not job.in_range(post.published):
+                            self.status.skipped_by_date += 1
+                            continue
                     _, best = await self._process_images(client, post, job, job.max_disk_mb, feed_origin)
                     if best is not None:
                         best_any = best if best_any is None else max(best_any, best)
@@ -505,6 +598,9 @@ class Crawler:
                 async def one(item) -> None:
                     async with sem:
                         if self._stop_reason(job, deadline):
+                            return
+                        if job.date_filter() and not job.in_range(item.published):
+                            self.status.skipped_by_date += 1
                             return
                         page = PageInfo(url=item.page_url, title=item.title, published=item.published,
                                         date_source="page" if item.published else None,
