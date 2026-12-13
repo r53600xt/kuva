@@ -1,0 +1,296 @@
+"""A polite, focused crawler.
+
+It fetches pages, pulls out their images, fingerprints them into the shared index and,
+when a hunt has a target (an image or words), keeps the matches and steers towards the
+sites that produce them. It obeys robots.txt and waits between requests to each host.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import heapq
+import io
+import itertools
+import time
+from collections import defaultdict
+from dataclasses import dataclass, field
+from urllib.parse import urlparse
+from urllib.robotparser import RobotFileParser
+
+import httpx
+import numpy as np
+from PIL import Image, UnidentifiedImageError
+
+from .config import Settings
+from .db import Database
+from .dates import parse_date
+from .embed import Embedder
+from .extract import parse_page
+from .storage import ThumbStore, enforce_cap, hash_distance, perceptual_hash
+
+MAX_PAGE_BYTES = 5_000_000
+MAX_IMAGE_BYTES = 15_000_000
+Image.MAX_IMAGE_PIXELS = 80_000_000
+
+
+@dataclass
+class Target:
+    vector: np.ndarray | None = None
+    phash: str | None = None
+    threshold: float = 0.8
+    exact_distance: int = 8
+
+
+@dataclass
+class CrawlJob:
+    seeds: list[str]
+    max_pages: int = 5_000
+    max_hours: float | None = None
+    max_depth: int = 3
+    follow_other_sites: bool = False
+    # Per-hunt limits: stop when this many matches are found, or this much disk is used.
+    max_results: int | None = None
+    max_disk_mb: float | None = None
+    target: Target | None = None
+
+
+@dataclass
+class CrawlStatus:
+    state: str = "idle"              # idle, running, finished, cancelled, failed
+    stop_reason: str | None = None
+    started_at: float | None = None
+    pages: int = 0
+    images: int = 0
+    matches: int = 0
+    disk_bytes: int = 0
+    errors: int = 0
+    blocked_by_robots: int = 0
+    current: str | None = None
+    match_ids: list[int] = field(default_factory=list)
+    good_hosts: dict[str, int] = field(default_factory=dict)
+
+    def to_dict(self) -> dict:
+        d = dict(self.__dict__)
+        d["match_ids"] = list(self.match_ids)
+        d["elapsed_s"] = round(time.time() - self.started_at, 1) if self.started_at else 0
+        return d
+
+
+class Crawler:
+    def __init__(self, db: Database, thumbs: ThumbStore, embedder: Embedder, settings: Settings,
+                 transport: httpx.AsyncBaseTransport | None = None):
+        self.db = db
+        self.thumbs = thumbs
+        self.embedder = embedder
+        self.settings = settings
+        self.transport = transport
+        self.status = CrawlStatus()
+        self._cancel = asyncio.Event()
+        self._robots: dict[str, RobotFileParser | None] = {}
+        self._host_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._host_next: dict[str, float] = defaultdict(float)
+        self._host_delay: dict[str, float] = {}
+        self._embed_lock = asyncio.Lock()
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    # ---- politeness -------------------------------------------------------
+
+    async def _wait_turn(self, host: str) -> None:
+        lock = self._host_locks[host]
+        async with lock:
+            delay = self._host_delay.get(host, self.settings.per_host_delay_s)
+            now = time.monotonic()
+            wait = self._host_next[host] - now
+            if wait > 0:
+                await asyncio.sleep(wait)
+            self._host_next[host] = time.monotonic() + delay
+
+    async def _allowed(self, client: httpx.AsyncClient, url: str) -> bool:
+        p = urlparse(url)
+        origin = f"{p.scheme}://{p.netloc}"
+        if origin not in self._robots:
+            rp: RobotFileParser | None = RobotFileParser()
+            try:
+                await self._wait_turn(p.netloc)
+                r = await client.get(origin + "/robots.txt")
+                if r.status_code in (401, 403):
+                    rp.disallow_all = True
+                elif r.status_code >= 400:
+                    rp.allow_all = True
+                else:
+                    rp.parse(r.text.splitlines())
+                    cd = rp.crawl_delay(self.settings.user_agent)
+                    if cd:
+                        self._host_delay[p.netloc] = max(float(cd), self.settings.per_host_delay_s)
+            except httpx.HTTPError:
+                rp = None  # unreachable robots.txt: treat as allowed, like most crawlers
+            self._robots[origin] = rp
+        rp = self._robots[origin]
+        return True if rp is None else rp.can_fetch(self.settings.user_agent, url)
+
+    async def _get(self, client: httpx.AsyncClient, url: str, limit: int) -> httpx.Response | None:
+        if not await self._allowed(client, url):
+            self.status.blocked_by_robots += 1
+            return None
+        await self._wait_turn(urlparse(url).netloc)
+        try:
+            async with client.stream("GET", url) as r:
+                if r.status_code != 200:
+                    return None
+                chunks, size = [], 0
+                async for chunk in r.aiter_bytes():
+                    size += len(chunk)
+                    if size > limit:
+                        return None
+                    chunks.append(chunk)
+                r._content = b"".join(chunks)
+                return r
+        except (httpx.HTTPError, UnicodeError):
+            self.status.errors += 1
+            return None
+
+    # ---- images -----------------------------------------------------------
+
+    async def _process_images(self, client, page, job: CrawlJob, budget_bytes: float | None) -> int:
+        loaded = []
+        for found in page.images:
+            if self._cancel.is_set() or self.db.has_image(found.url):
+                continue
+            r = await self._get(client, found.url, MAX_IMAGE_BYTES)
+            if r is None or not r.headers.get("content-type", "").startswith("image/"):
+                continue
+            try:
+                im = Image.open(io.BytesIO(r.content))
+                im.load()
+            except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
+                continue
+            if min(im.size) < self.settings.min_image_side:
+                continue
+            published, source = page.published, "page" if page.published else None
+            if not published and (lm := parse_date(r.headers.get("last-modified"))):
+                published, source = lm, "last-modified"
+            loaded.append((found, im, published, source))
+        if not loaded:
+            return 0
+
+        async with self._embed_lock:
+            vecs = await asyncio.to_thread(self.embedder.embed_images, [x[1] for x in loaded])
+
+        new_matches = 0
+        host = urlparse(page.url).netloc
+        for (found, im, published, source), vec in zip(loaded, vecs):
+            phash = perceptual_hash(im)
+            rel, nbytes = self.thumbs.save(found.url, im)
+            img_id = self.db.add_image(
+                url=found.url, page_url=page.url, page_title=page.title, alt=found.alt,
+                width=im.width, height=im.height, phash=phash, embedding=vec,
+                published=published, date_source=source, thumb_path=rel, nbytes=nbytes,
+            )
+            self.status.images += 1
+            self.status.disk_bytes += nbytes + len(vec) * 2
+            t = job.target
+            if t and img_id:
+                exact = bool(t.phash) and hash_distance(t.phash, phash) <= t.exact_distance
+                sim = float(vec @ t.vector) if t.vector is not None else 0.0
+                if exact or sim >= t.threshold:
+                    self.status.matches += 1
+                    self.status.match_ids.append(img_id)
+                    self.status.good_hosts[host] = self.status.good_hosts.get(host, 0) + 1
+                    new_matches += 1
+        return new_matches
+
+    # ---- main loop --------------------------------------------------------
+
+    def _stop_reason(self, job: CrawlJob, deadline: float | None) -> str | None:
+        if self._cancel.is_set():
+            return "cancelled"
+        if self.status.pages >= job.max_pages:
+            return "page limit reached"
+        if deadline and time.monotonic() >= deadline:
+            return "time limit reached"
+        if job.max_results and self.status.matches >= job.max_results:
+            return "result limit reached"
+        if job.max_disk_mb and self.status.disk_bytes >= job.max_disk_mb * 1_000_000:
+            return "disk limit for this search reached"
+        return None
+
+    async def run(self, job: CrawlJob) -> CrawlStatus:
+        self.status = CrawlStatus(state="running", started_at=time.time())
+        self._cancel.clear()
+        deadline = time.monotonic() + job.max_hours * 3600 if job.max_hours else None
+        seed_hosts = {urlparse(s).netloc for s in job.seeds}
+        counter = itertools.count()
+        frontier: list[tuple[float, int, str, int]] = []
+        queued: set[str] = set()
+        for s in job.seeds:
+            heapq.heappush(frontier, (0.0, next(counter), s, 0))
+            queued.add(s)
+        in_flight = 0
+        cond = asyncio.Condition()
+
+        headers = {"User-Agent": self.settings.user_agent}
+        async with httpx.AsyncClient(headers=headers, follow_redirects=True, timeout=20.0,
+                                     transport=self.transport) as client:
+
+            async def handle(url: str, depth: int) -> None:
+                self.status.current = url
+                r = await self._get(client, url, MAX_PAGE_BYTES)
+                self.db.mark_page(url)
+                self.status.pages += 1
+                if r is None or "html" not in r.headers.get("content-type", ""):
+                    return
+                try:
+                    page = parse_page(r.text, str(r.url))
+                except Exception:  # malformed HTML should never stop a night's crawl
+                    self.status.errors += 1
+                    return
+                await self._process_images(client, page, job, job.max_disk_mb)
+                if depth >= job.max_depth:
+                    return
+                for link in page.links:
+                    if link in queued:
+                        continue
+                    lhost = urlparse(link).netloc
+                    if not job.follow_other_sites and lhost not in seed_hosts:
+                        continue
+                    # Steering: hosts that produced matches are explored first.
+                    bonus = min(self.status.good_hosts.get(lhost, 0), 20) * 0.5
+                    queued.add(link)
+                    async with cond:
+                        heapq.heappush(frontier, (depth + 1 - bonus, next(counter), link, depth + 1))
+                        cond.notify()
+
+            async def worker() -> None:
+                nonlocal in_flight
+                while True:
+                    async with cond:
+                        while not frontier and in_flight > 0 and not self._stop_reason(job, deadline):
+                            await cond.wait()
+                        if self._stop_reason(job, deadline) or (not frontier and in_flight == 0):
+                            cond.notify_all()
+                            return
+                        _, _, url, depth = heapq.heappop(frontier)
+                        in_flight += 1
+                    try:
+                        if not self.db.page_seen(url) or depth == 0:
+                            await handle(url, depth)
+                    finally:
+                        async with cond:
+                            in_flight -= 1
+                            cond.notify_all()
+
+            try:
+                await asyncio.gather(*(worker() for _ in range(max(1, self.settings.max_concurrency))))
+                reason = self._stop_reason(job, deadline) or "nothing left to crawl"
+                self.status.state = "cancelled" if reason == "cancelled" else "finished"
+                self.status.stop_reason = reason
+            except Exception as e:  # report, don't crash the app
+                self.status.state = "failed"
+                self.status.stop_reason = f"{type(e).__name__}: {e}"
+            finally:
+                self.status.current = None
+                enforce_cap(self.db, self.thumbs, self.settings.shared_cap_mb * 1_000_000,
+                            protect=set(self.status.match_ids))
+        return self.status

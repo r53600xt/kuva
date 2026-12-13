@@ -1,0 +1,97 @@
+import io
+
+from PIL import Image
+
+from kuva.crawler import Crawler, CrawlJob, Target
+from kuva.search import Query, SearchIndex
+from kuva.storage import enforce_cap, perceptual_hash
+
+from .conftest import FakeWeb, make_image
+
+RED_CIRCLE = make_image((200, 30, 30), "circle")
+BLUE_BAR = make_image((30, 30, 200), "bar")
+TINY = make_image(size=40)
+
+
+def site():
+    page1 = b"""<html><head><title>Gallery</title>
+      <meta property="article:published_time" content="2015-06-01"></head><body>
+      <img src="/red.jpg" alt="red circle"><img src="/blue.jpg" alt="blue bar"><img src="/tiny.jpg">
+      <a href="/page2">more</a><a href="https://other.org/x">elsewhere</a><a href="/private/secret">no</a>
+    </body></html>"""
+    page2 = b"""<html><body><img src="/red2.jpg" alt="another red"></body></html>"""
+    return FakeWeb({
+        "https://ex.com/robots.txt": ("text/plain", b"User-agent: *\nDisallow: /private/\n", {}),
+        "https://ex.com/": ("text/html", page1, {}),
+        "https://ex.com/page2": ("text/html", page2, {}),
+        "https://ex.com/private/secret": ("text/html", b"<html></html>", {}),
+        "https://ex.com/red.jpg": ("image/jpeg", RED_CIRCLE, {}),
+        "https://ex.com/blue.jpg": ("image/jpeg", BLUE_BAR, {}),
+        "https://ex.com/tiny.jpg": ("image/jpeg", TINY, {}),
+        "https://ex.com/red2.jpg": ("image/jpeg", RED_CIRCLE, {"last-modified": "Sat, 01 Jan 2022 00:00:00 GMT"}),
+        "https://other.org/x": ("text/html", b"<html></html>", {}),
+    })
+
+
+async def test_crawl_indexes_respects_robots_and_stays_on_site(env):
+    settings, db, thumbs, emb = env
+    web = site()
+    st = await Crawler(db, thumbs, emb, settings, transport=web.transport).run(CrawlJob(seeds=["https://ex.com/"]))
+    assert st.state == "finished"
+    assert db.count() == 3  # tiny image skipped
+    assert "https://ex.com/private/secret" not in web.requests
+    assert st.blocked_by_robots == 1
+    assert not any("other.org" in u for u in web.requests)
+
+
+async def test_search_by_image_dates_keyword_and_exact(env):
+    settings, db, thumbs, emb = env
+    await Crawler(db, thumbs, emb, settings, transport=site().transport).run(CrawlJob(seeds=["https://ex.com/"]))
+    im = Image.open(io.BytesIO(RED_CIRCLE))
+    idx = SearchIndex(db)
+    q = Query(vector=emb.embed_images([im])[0], phash=perceptual_hash(im))
+    res = idx.search(q)
+    assert [r.exact for r in res[:2]] == [True, True]
+    assert res[0].similarity > 0.99
+    dated = {r.url: (r.published, r.date_source) for r in res}
+    assert dated["https://ex.com/red.jpg"] == ("2015-06-01", "page")
+    assert dated["https://ex.com/red2.jpg"] == ("2022-01-01", "last-modified")
+
+    in_range = idx.search(Query(vector=q.vector, date_from="2015-01-01", date_to="2016-12-31"))
+    assert {r.url for r in in_range} == {"https://ex.com/red.jpg", "https://ex.com/blue.jpg"}
+    assert [r.url for r in idx.search(Query(vector=q.vector, keyword="blue"))] == ["https://ex.com/blue.jpg"]
+    assert len(idx.search(Query(vector=q.vector, limit=1))) == 1
+
+
+async def test_hunt_stops_at_result_limit(env):
+    settings, db, thumbs, emb = env
+    im = Image.open(io.BytesIO(RED_CIRCLE))
+    target = Target(vector=emb.embed_images([im])[0], phash=perceptual_hash(im), threshold=0.95)
+    settings.max_concurrency = 1
+    st = await Crawler(db, thumbs, emb, settings, transport=site().transport).run(
+        CrawlJob(seeds=["https://ex.com/"], target=target, max_results=1))
+    assert st.matches == 1 and st.stop_reason == "result limit reached"
+    assert st.good_hosts == {"ex.com": 1}
+
+
+async def test_disk_limit_per_crawl(env):
+    settings, db, thumbs, emb = env
+    st = await Crawler(db, thumbs, emb, settings, transport=site().transport).run(
+        CrawlJob(seeds=["https://ex.com/"], max_disk_mb=0.000001))
+    assert st.stop_reason == "disk limit for this search reached"
+
+
+async def test_shared_cap_evicts_least_recently_used(env):
+    settings, db, thumbs, emb = env
+    await Crawler(db, thumbs, emb, settings, transport=site().transport).run(CrawlJob(seeds=["https://ex.com/"]))
+    total = db.total_bytes()
+    removed = enforce_cap(db, thumbs, total - 1)
+    assert removed == 1 and db.count() == 2
+
+
+async def test_follow_other_sites(env):
+    settings, db, thumbs, emb = env
+    web = site()
+    await Crawler(db, thumbs, emb, settings, transport=web.transport).run(
+        CrawlJob(seeds=["https://ex.com/"], follow_other_sites=True))
+    assert "https://other.org/x" in web.requests

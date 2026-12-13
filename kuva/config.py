@@ -1,0 +1,64 @@
+"""User settings, stored as JSON in the data folder.
+
+The settings page in the app edits these; the CLI reads them too.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import asdict, dataclass, fields
+from pathlib import Path
+
+
+def default_data_dir() -> Path:
+    env = os.environ.get("KUVA_DATA")
+    if env:
+        return Path(env)
+    return Path.home() / "kuva-data"
+
+
+@dataclass
+class Settings:
+    # Upper limit for the shared index of everything ever crawled (thumbnails +
+    # fingerprints). When it is exceeded, the least recently used images go first.
+    shared_cap_mb: int = 20_000
+    # Politeness: seconds between two requests to the same host.
+    per_host_delay_s: float = 1.0
+    # How many hosts are crawled at the same time.
+    max_concurrency: int = 32
+    # Images smaller than this (either side, in pixels) are skipped: icons, spacers.
+    min_image_side: int = 120
+    # Similarity (0..1, cosine) above which an image counts as a result.
+    similarity_threshold: float = 0.80
+    # Perceptual-hash distance at or below which an image is an exact or edited copy.
+    exact_hash_distance: int = 8
+    # CLIP model. ViT-L-14 fits comfortably on a 10 GB RTX 3080.
+    clip_model: str = "ViT-L-14"
+    clip_pretrained: str = "laion2b_s32b_b82k"
+    # Optional SerpApi key, used only for choosing start points (stage 3).
+    serpapi_key: str = ""
+    user_agent: str = "kuva/0.1 (personal image search crawler; respects robots.txt)"
+
+    @classmethod
+    def load(cls, data_dir: Path) -> "Settings":
+        path = data_dir / "settings.json"
+        if not path.exists():
+            return cls()
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        known = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in raw.items() if k in known})
+
+    def save(self, data_dir: Path) -> None:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        (data_dir / "settings.json").write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
+
+    def update(self, values: dict) -> None:
+        for f in fields(self):
+            if f.name in values and values[f.name] is not None:
+                setattr(self, f.name, type(getattr(self, f.name))(values[f.name]))
+
+    def public_dict(self) -> dict:
+        d = asdict(self)
+        d["serpapi_key"] = "set" if self.serpapi_key else ""
+        return d

@@ -1,0 +1,94 @@
+# Kuva
+
+A personal reverse image search engine. Kuva crawls websites politely (overnight if
+you like), fingerprints every image it finds with CLIP, and lets you search the
+collection by image or by words, filtered by when an image was posted online.
+
+Everything runs on your own PC. Results show as a thumbnail grid that links to the
+full image and the page it came from.
+
+## What works in this version (stage 1)
+
+- **Crawl** start addresses you give it, following links as deep as you allow,
+  staying on those sites or wandering to other sites.
+- **Polite by default:** obeys robots.txt (including Crawl-delay), waits between
+  requests to the same site, never logs in or tries to get around blocks.
+- **Fingerprints:** CLIP for "looks similar" and a perceptual hash for "the same
+  picture, maybe resized or recompressed". Exact copies are labelled *same image*.
+- **Dates:** each image gets the date its page says it was published (article
+  metadata, JSON-LD, `<time>`); otherwise the server's Last-Modified date, shown
+  as approximate.
+- **Search** by image or by words, plus a keyword filter, a posted-online date range,
+  and the number of results you want.
+- **Hunt:** after a search, start a crawl that keeps the matches for that image and
+  steers toward the sites that produce them. Each crawl can stop after a number of
+  matches, a disk limit (MB), a time limit or a page limit.
+- **Settings page:** shared index size limit (least recently used images are removed
+  first when it is exceeded), similarity threshold, crawl politeness and more.
+
+Coming next: Internet Archive crawling for date ranges (stage 2) and automatic start
+points using image descriptions, Common Crawl, Wikimedia Commons and SerpApi
+(stage 3).
+
+## Setup on Windows
+
+1. Install **Python 3.11 or 3.12** from [python.org](https://www.python.org/downloads/)
+   and tick "Add python.exe to PATH" during install.
+2. Open **PowerShell** in the folder where you cloned this repository and create a
+   virtual environment:
+
+   ```powershell
+   py -m venv .venv
+   .venv\Scripts\Activate.ps1
+   ```
+
+3. Install PyTorch with CUDA support for your RTX card. Use the install command that
+   [pytorch.org's Get Started page](https://pytorch.org/get-started/locally/) gives
+   you for *Windows, Pip, Python, CUDA*. It looks like:
+
+   ```powershell
+   pip install torch --index-url https://download.pytorch.org/whl/cu126
+   ```
+
+4. Install Kuva with CLIP:
+
+   ```powershell
+   pip install -e ".[clip]"
+   ```
+
+   The first start downloads the CLIP model (about 1.7 GB) once.
+
+5. Start it:
+
+   ```powershell
+   kuva serve
+   ```
+
+   Your browser opens at `http://127.0.0.1:8765`. Data (index and thumbnails) is kept
+   in `C:\Users\<you>\kuva-data`; use `kuva --data D:\kuva-data serve` to put it on
+   another drive.
+
+You can also crawl from the command line without the app:
+
+```powershell
+kuva crawl https://example.com/gallery --hours 8 --depth 4 --max-disk-mb 5000
+```
+
+## Using it
+
+1. **Crawl tab:** paste start addresses, set limits, press *Start crawl*. Leave it
+   running; the numbers update live.
+2. **Search tab:** choose or drop an image (or type a description), optionally a
+   keyword and a date range, and press *Search*.
+3. Press *Hunt for more on the web…* to go back to the Crawl tab with "hunt for my last
+   search image" ticked; the matches appear under the crawl stats as they are found.
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+pytest
+```
+
+Tests use a small built-in fingerprint instead of CLIP and a fake website, so they
+run without a GPU or network.
