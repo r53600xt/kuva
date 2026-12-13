@@ -38,6 +38,15 @@ MAX_IMAGE_BYTES = 15_000_000
 Image.MAX_IMAGE_PIXELS = 80_000_000
 
 
+def _decode(data: bytes) -> Image.Image | None:
+    try:
+        im = Image.open(io.BytesIO(data))
+        im.load()
+        return im
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError, ValueError):
+        return None
+
+
 @dataclass
 class Target:
     vector: np.ndarray | None = None        # the picture (CLIP)
@@ -275,12 +284,8 @@ class Crawler:
             r = await self._get(client, found.url, MAX_IMAGE_BYTES, referer=page.url)
             if r is None or not r.headers.get("content-type", "").startswith("image/"):
                 continue
-            try:
-                im = Image.open(io.BytesIO(r.content))
-                im.load()
-            except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
-                continue
-            if min(im.size) < self.settings.min_image_side:
+            im = await asyncio.to_thread(_decode, r.content)
+            if im is None or min(im.size) < self.settings.min_image_side:
                 continue
             published, source = page.published, getattr(page, "date_source", None) or ("page" if page.published else None)
             if not published and (lm := parse_date(r.headers.get("last-modified"))):
@@ -300,8 +305,10 @@ class Crawler:
         fp = t.fingerprint() if t else None
         scores = np.zeros(len(loaded), dtype=np.float32)
         near = np.zeros(len(loaded), dtype=bool)
-        phashes = [perceptual_hash(im) for im in ims]
-        dhashes = [dhash_hex(im) for im in ims]
+        # Hashing, thumbnails and database writes run off the event loop, so the page,
+        # the Stop button and the status stay responsive during a busy crawl.
+        phashes, dhashes = await asyncio.to_thread(
+            lambda: ([perceptual_hash(im) for im in ims], [dhash_hex(im) for im in ims]))
         if t:
             vis_sims = None
             if fp is not None and fp.visual is not None and visual is not None and visual.shape[1] == len(fp.visual):
@@ -314,17 +321,24 @@ class Crawler:
                 near = near_copies(fp, *hashes_to_arrays(phashes), *hashes_to_arrays(dhashes),
                                    t.exact_distance, vis_sims)
 
+        def store() -> list[tuple[int, int]]:
+            out = []
+            for i, ((found, im, published, source), vec) in enumerate(zip(loaded, vecs)):
+                rel, nbytes = self.thumbs.save(found.url, im)
+                img_id = self.db.add_image(
+                    url=found.url, page_url=page.url, page_title=page.title, alt=found.alt,
+                    width=im.width, height=im.height, phash=phashes[i], embedding=vec,
+                    published=published, date_source=source, thumb_path=rel, nbytes=nbytes,
+                    visual=visual[i] if visual is not None else None, dhash=dhashes[i],
+                    fp_version=FINGERPRINT_VERSION if visual is not None else 0,
+                )
+                out.append((img_id, nbytes))
+            return out
+
+        stored = await asyncio.to_thread(store)
         new_matches = 0
         host = urlparse(page.url).netloc
-        for i, ((found, im, published, source), vec) in enumerate(zip(loaded, vecs)):
-            rel, nbytes = self.thumbs.save(found.url, im)
-            img_id = self.db.add_image(
-                url=found.url, page_url=page.url, page_title=page.title, alt=found.alt,
-                width=im.width, height=im.height, phash=phashes[i], embedding=vec,
-                published=published, date_source=source, thumb_path=rel, nbytes=nbytes,
-                visual=visual[i] if visual is not None else None, dhash=dhashes[i],
-                fp_version=FINGERPRINT_VERSION if visual is not None else 0,
-            )
+        for i, ((img_id, nbytes), vec) in enumerate(zip(stored, vecs)):
             self.status.images += 1
             self.status.disk_bytes += nbytes + len(vec) * 2 + (visual.shape[1] * 2 if visual is not None else 0)
             matched = bool(t and img_id and (near[i] or scores[i] >= t.threshold))
@@ -394,7 +408,7 @@ class Crawler:
                     return
                 archived = parse_archive_url(url) if is_archive_url(url) else None
                 try:
-                    page = parse_page(r.text, archived[1] if archived else str(r.url))
+                    page = await asyncio.to_thread(parse_page, r.text, archived[1] if archived else str(r.url))
                 except Exception:  # malformed HTML should never stop a night's crawl
                     self.status.errors += 1
                     return
@@ -466,7 +480,7 @@ class Crawler:
 
             async def handle_feed(r: httpx.Response, depth: int, feed_url: str) -> None:
                 try:
-                    posts = parse_feed(r.text, str(r.url))
+                    posts = await asyncio.to_thread(parse_feed, r.text, str(r.url))
                 except Exception:
                     self.status.errors += 1
                     return
@@ -568,6 +582,8 @@ class Crawler:
             finally:
                 self.status.current = None
                 self.status.closest.sort(reverse=True)
-                enforce_cap(self.db, self.thumbs, self.settings.shared_cap_mb * 1_000_000,
-                            protect=set(self.status.match_ids))
+                # The size cap can delete many thumbnails; do it off the event loop. The
+                # page already shows the crawl as stopped or finished meanwhile.
+                await asyncio.to_thread(enforce_cap, self.db, self.thumbs, self.settings.shared_cap_mb * 1_000_000,
+                                        set(self.status.match_ids))
         return self.status
