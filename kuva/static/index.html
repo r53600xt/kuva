@@ -74,6 +74,7 @@
       <div class="drop" id="drop">
         <img id="preview" hidden alt="">
         <div><b>Choose an image</b> or drop it here.<br><span class="status">Leave empty to search by words only.</span></div>
+        <button class="secondary" type="button" id="clearImg" hidden>Remove image</button>
         <input type="file" id="file" name="image" accept="image/*" hidden>
       </div>
       <label>Describe in words (used when there is no image)<input name="words" placeholder="red barn in snow"></label>
@@ -82,6 +83,7 @@
       <label>Posted online to<input type="date" name="date_to"></label>
       <label>Number of results (empty = all)<input type="number" name="limit" min="1" placeholder="all"></label>
       <label class="check"><input type="checkbox" name="include_undated" checked> Include images with no known date</label>
+      <label class="check"><input type="checkbox" name="similar_only"> Only close matches (above the similarity setting)</label>
       <div class="actions">
         <button class="primary" type="submit">Search</button>
         <button class="secondary" type="button" id="huntBtn" hidden>Hunt for more on the web…</button>
@@ -156,7 +158,13 @@ file.onchange = showPreview;
 function showPreview() {
   const f = file.files[0]; const p = $("#preview");
   if (f) { p.src = URL.createObjectURL(f); p.hidden = false; } else { p.hidden = true; }
+  $("#clearImg").hidden = !f;
 }
+$("#clearImg").onclick = e => {
+  e.stopPropagation();
+  file.value = ""; showPreview();
+  runSearch(queryForm(), 0);
+};
 
 function card(r) {
   const site = (() => { try { return new URL(r.page_url).hostname; } catch { return r.page_url; } })();
@@ -179,6 +187,7 @@ let lastQuery = null, page = 0, total = 0;
 function queryForm() {
   const f = $("#searchForm"), fd = new FormData(f);
   fd.set("include_undated", f.include_undated.checked);
+  fd.set("similar_only", f.similar_only.checked);
   if (file.files[0]) fd.set("image", file.files[0]); else fd.delete("image");
   return fd;
 }

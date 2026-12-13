@@ -83,7 +83,7 @@ def create_app(kuva: Kuva) -> FastAPI:
         date_to: str = Form(""),
         include_undated: bool = Form(True),
         limit: str = Form(""),
-        similar_only: bool = Form(True),
+        similar_only: bool = Form(False),
         offset: int = Form(0),
         page_size: int = Form(200),
     ):
