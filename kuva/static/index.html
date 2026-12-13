@@ -89,7 +89,8 @@
         <input type="file" id="file" name="image" accept="image/*" hidden>
       </div>
       <label>Describe in words (works with or without an image)<input name="words" placeholder="red barn in snow"></label>
-      <label>Image ↔ words balance <span class="status" id="weightLabel">80% image, 20% words</span>
+      <label class="check"><input type="checkbox" name="words_required" id="wordsRequired" checked> Pictures must show what I typed (judged from the picture itself)</label>
+      <label id="weightWrap" hidden>Image ↔ words balance <span class="status" id="weightLabel">80% image, 20% words</span>
         <input type="range" name="image_weight" min="0" max="100" value="80" id="weight"></label>
       <label>Must contain (exact word in alt text, title or address)<input name="keyword"></label>
       <label>Posted online from<input type="date" name="date_from"></label>
@@ -217,6 +218,9 @@ wrap.onpointermove = e => { if (!dragFrom) return; const [x, y] = relPos(e);
 wrap.onpointerup = () => { if (!dragFrom) return; dragFrom = null;
   if (crop && (crop[2] - crop[0] < 0.03 || crop[3] - crop[1] < 0.03)) crop = null; drawCrop(); };
 $("#clearCrop").onclick = e => { e.stopPropagation(); crop = null; drawCrop(); };
+// With "must show what I typed", the words decide which pictures count and the image
+// ranks them at full strength, so the balance slider only appears when it's off.
+$("#wordsRequired").onchange = e => { $("#weightWrap").hidden = e.target.checked; };
 $("#weight").oninput = e => { const v = Number(e.target.value);
   $("#weightLabel").textContent = `${v}% image, ${100 - v}% words`; };
 $("#clearImg").onclick = e => {
@@ -247,6 +251,7 @@ function queryForm() {
   const f = $("#searchForm"), fd = new FormData(f);
   fd.set("include_undated", f.include_undated.checked);
   fd.set("similar_only", f.similar_only.checked);
+  fd.set("words_required", f.words_required.checked);
   if (file.files[0]) fd.set("image", file.files[0]); else fd.delete("image");
   return fd;
 }

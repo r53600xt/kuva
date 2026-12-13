@@ -161,14 +161,19 @@ def create_app(kuva: Kuva) -> FastAPI:
         similar_only: bool = Form(True),
         offset: int = Form(0),
         image_weight: float = Form(80),
+        words_required: bool = Form(True),
         page_size: int = Form(200),
         crop: str = Form(""),
     ):
         data = await image.read() if image and image.filename else None
         fp, text_vector, im = await asyncio.to_thread(kuva.query_from, data, words.strip() or None, crop or None)
         weight = min(100.0, max(0.0, image_weight)) / 100
+        gate = None
+        if words.strip() and words_required:
+            from .words import WordGate
+            gate = await asyncio.to_thread(WordGate, kuva.embedder, words.strip())
         q = Query(
-            fp=fp, text_vector=text_vector, image_weight=weight,
+            fp=fp, text_vector=text_vector, image_weight=weight, gate=gate,
             keyword=keyword.strip() or None,
             date_from=date_from or None, date_to=date_to or None,
             include_undated=include_undated, limit=int(limit) if limit.strip().isdigit() and int(limit) > 0 else None,
@@ -182,7 +187,7 @@ def create_app(kuva: Kuva) -> FastAPI:
             return out  # browsing or filtering only: keep the last hunt target
         # Remember the query so "hunt for more" can use it as the crawl target.
         pending_target.clear()
-        pending_target.update(fp=fp, text_vector=text_vector, image_weight=weight, image=im, words=words.strip() or None,
+        pending_target.update(fp=fp, text_vector=text_vector, image_weight=weight, gate=gate, image=im, words=words.strip() or None,
                               keyword=keyword.strip() or None, date_from=date_from or None,
                               date_to=date_to or None)
         return out
@@ -204,6 +209,7 @@ def create_app(kuva: Kuva) -> FastAPI:
             target = Target(fp=fp, vector=fp.clip if fp else None, phash=fp.phash if fp else None,
                             text_vector=pending_target.get("text_vector"),
                             image_weight=pending_target.get("image_weight", 0.5),
+                            gate=pending_target.get("gate"),
                             threshold=kuva.settings.similarity_threshold,
                             exact_distance=kuva.settings.exact_hash_distance)
         job = CrawlJob(seeds=seeds, max_pages=req.max_pages, max_hours=req.max_hours,

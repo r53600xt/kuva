@@ -43,6 +43,7 @@ class Query:
     fp: Fingerprint | None = None        # the query image (CLIP, DINOv2, hashes)
     vector: np.ndarray | None = None     # CLIP fingerprint of the query image (when fp is not given)
     text_vector: np.ndarray | None = None  # CLIP fingerprint of the query words
+    gate: object | None = None           # words.WordGate: pictures must show the words
     image_weight: float = 0.5            # 1 = only the picture counts, 0 = only the words
     phash: str | None = None             # perceptual hash of the query image
     keyword: str | None = None           # matched against alt text and page title
@@ -134,15 +135,21 @@ class SearchIndex:
         if has_picture and fp.visual is not None and m.visual is not None and m.visual.shape[1] == len(fp.visual):
             visual_sims = similarities(m.visual, fp.visual)  # NaN for images not re-indexed yet
         picture = picture_score(similarities(m.clip, fp.clip), visual_sims) if has_picture else None
-        sims = blend(picture, similarities(m.clip, q.text_vector) if q.text_vector is not None else None,
-                     q.image_weight)
+        if q.gate is not None:
+            # Words decide which pictures count; the picture (if any) ranks them at full strength.
+            shows_words, word_scores = q.gate.check(m.clip)
+            mask &= shows_words
+            sims = picture if picture is not None else word_scores
+        else:
+            sims = blend(picture, similarities(m.clip, q.text_vector) if q.text_vector is not None else None,
+                         q.image_weight)
         if sims is None:
             sims = np.zeros(len(ids), np.float32)
         sims = np.asarray(sims, dtype=np.float32)
         exact = np.zeros(len(ids), dtype=bool)
         if fp is not None and (fp.phashes or fp.dhashes or visual_sims is not None):
             exact = near_copies(fp, *self._hash_arrays, self.exact_distance, visual_sims)
-        if ranked and q.min_similarity > 0:
+        if ranked and q.min_similarity > 0 and (q.gate is None or has_picture):
             mask &= exact | (sims >= q.min_similarity)
 
         if ranked or exact.any():

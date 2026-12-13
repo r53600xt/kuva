@@ -34,6 +34,8 @@ def main(argv: list[str] | None = None) -> None:
     h.add_argument("image", nargs="?", help="image file to look for")
     h.add_argument("--words", default=None, help="describe what to look for (when there is no image)")
     h.add_argument("--keyword", default=None)
+    h.add_argument("--words-blend", action="store_true",
+                   help="blend words with the picture instead of requiring the picture to show them")
     h.add_argument("--image-weight", type=float, default=80,
                    help="with both an image and --words: 100 = only the picture counts, 0 = only the words")
     h.add_argument("--from", dest="date_from", default=None, help="posted online from, YYYY-MM-DD")
@@ -120,8 +122,12 @@ async def _hunt(kuva, args) -> None:
         image.load()
         image = image.convert("RGB")
         fp = fingerprint(kuva.embedder, image)
+    gate = None
     if args.words:
         text_vector = kuva.embedder.embed_text(args.words)
+        if not args.words_blend:
+            from .words import WordGate
+            gate = WordGate(kuva.embedder, args.words)
     seeds = [x if x.startswith(("http://", "https://")) else "https://" + x for x in args.start]
     info = None
     direct, dates, sources = [], {}, {}
@@ -145,7 +151,7 @@ async def _hunt(kuva, args) -> None:
                    follow_other_sites=args.other_sites, max_results=args.max_results,
                    max_disk_mb=args.max_disk_mb, start_info=info,
                    target=Target(fp=fp, vector=fp.clip if fp else None, phash=fp.phash if fp else None,
-                                 text_vector=text_vector,
+                                 text_vector=text_vector, gate=gate,
                                  image_weight=args.image_weight / 100, threshold=s.similarity_threshold,
                                  exact_distance=s.exact_hash_distance),
                    use_wayback=args.wayback, wayback_from=args.date_from, wayback_to=args.date_to,

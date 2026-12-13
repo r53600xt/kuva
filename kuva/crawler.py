@@ -28,7 +28,7 @@ from .embed import Embedder
 from .match import (FINGERPRINT_VERSION, Fingerprint, dhash_hex, hashes_to_arrays, hex_to_int, near_copies,
                     picture_score)
 from .extract import FoundImage, PageInfo, expand_seed, looks_like_feed, parse_feed, parse_page
-from .search import blend
+from .search import TEXT_SCALE, blend
 from .storage import ThumbStore, enforce_cap, perceptual_hash
 from .wayback import (ARCHIVE_BACKOFF_S, ARCHIVE_DELAY_S, ARCHIVE_HOST, archived_url, cdx_query_url,
                       is_archive_url, parse_archive_url, parse_cdx)
@@ -56,6 +56,7 @@ class Target:
     image_weight: float = 0.5
     exact_distance: int = 8
     fp: Fingerprint | None = None           # the picture's full fingerprint (CLIP, DINOv2, hashes)
+    gate: object | None = None              # words.WordGate: found pictures must show the words
 
     def fingerprint(self) -> Fingerprint | None:
         if self.fp is not None:
@@ -361,6 +362,8 @@ class Crawler:
         fp = t.fingerprint() if t else None
         scores = np.zeros(len(loaded), dtype=np.float32)
         near = np.zeros(len(loaded), dtype=bool)
+        words_only = None  # with words required and no picture: passing the words is the match
+        words_ok = np.ones(len(loaded), dtype=bool)  # with words required: does it show them?
         # Hashing, thumbnails and database writes run off the event loop, so the page,
         # the Stop button and the status stay responsive during a busy crawl.
         phashes, dhashes = await asyncio.to_thread(
@@ -370,9 +373,22 @@ class Crawler:
             if fp is not None and fp.visual is not None and visual is not None and visual.shape[1] == len(fp.visual):
                 vis_sims = visual @ fp.visual
             pic = picture_score(vecs @ fp.clip, vis_sims) if fp is not None and fp.clip is not None else None
-            sim = blend(pic, vecs @ t.text_vector if t.text_vector is not None else None, t.image_weight)
+            shows_words = None
+            if t.gate is not None:
+                shows_words, word_scores = t.gate.check(vecs)
+                sim = pic if pic is not None else np.minimum(1.0, word_scores * TEXT_SCALE)
+            else:
+                sim = blend(pic, vecs @ t.text_vector if t.text_vector is not None else None, t.image_weight)
             if sim is not None:
                 scores = np.asarray(sim, dtype=np.float32)
+            if shows_words is not None:
+                words_ok = shows_words
+            if shows_words is not None and pic is None:
+                words_only = shows_words
+            if shows_words is not None:
+                # A picture without the words can't match, and counts for little when
+                # steering the crawl.
+                scores = np.where(shows_words, scores, scores * 0.5).astype(np.float32)
             if fp is not None:
                 near = near_copies(fp, *hashes_to_arrays(phashes), *hashes_to_arrays(dhashes),
                                    t.exact_distance, vis_sims)
@@ -397,7 +413,11 @@ class Crawler:
         for i, ((img_id, nbytes), vec) in enumerate(zip(stored, vecs)):
             self.status.images += 1
             self.status.disk_bytes += nbytes + len(vec) * 2 + (visual.shape[1] * 2 if visual is not None else 0)
-            matched = bool(t and img_id and (near[i] or scores[i] >= t.threshold))
+            if words_only is not None:
+                good = bool(words_only[i])
+            else:
+                good = bool(t) and bool(words_ok[i]) and scores[i] >= t.threshold
+            matched = bool(t and img_id and (near[i] or good))
             if t:
                 self._record(origin, img_id, 1.0 if near[i] else float(scores[i]), matched)
             if matched:
