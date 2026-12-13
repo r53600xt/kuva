@@ -115,7 +115,7 @@
 
   <section id="crawl">
     <form class="panel" id="crawlForm">
-      <label style="grid-column:1/-1">Start addresses, one per line (leave empty to let Kuva choose, after a search)<textarea name="seeds" placeholder="https://example.com/gallery"></textarea></label>
+      <label style="grid-column:1/-1">Start addresses, one per line (leave empty to let Kuva choose, after a search)<textarea name="seeds" placeholder="https://example.com/gallery&#10;https://web.archive.org/web/*/example.com/gallery"></textarea></label>
       <label>Stop after this many matches<input type="number" name="max_results" min="1" placeholder="no limit"></label>
       <label>Disk limit for this crawl (MB)<input type="number" name="max_disk_mb" min="1" placeholder="no limit"></label>
       <label>Stop after (hours)<input type="number" name="max_hours" min="0.1" step="0.5" placeholder="no limit"></label>
@@ -127,6 +127,8 @@
       <label>Only pages posted to<input type="date" name="date_to"></label>
       <label class="check"><input type="checkbox" name="keep_undated" checked> Keep pages with no known date</label>
       <label class="check"><input type="checkbox" name="use_wayback"> Also crawl Internet Archive copies of these sites from these dates</label>
+      <label>Archived copies of each start page<input type="number" name="wayback_snapshots" value="12" min="1" max="500"></label>
+      <p class="hint"><b>Wayback Machine.</b> Paste a Wayback calendar link as a start address, for example web.archive.org/web/*/example.com/gallery, or one opened at a year (web.archive.org/web/2009*/example.com). Kuva asks the archive for that page's copies within your dates (and the calendar's year), picks the number of copies set above, spread evenly from the first to the last, and follows links inside each copy to the same site's pages from about the same time. A link ending in /* (web.archive.org/web/*/example.com/*) takes the first copy of every archived address on the site instead. A single snapshot link works too. Pictures are dated by when the archive saved them.</p>
       <p class="hint">With dates set, Kuva skips pictures on pages dated outside them, skips sites whose domain was registered after the end date, and gives up on sites whose dated pages are all newer. Most pages show no date, so "Keep pages with no known date" is on by default: turning it off is stricter, but skips most of the web.</p>
       <p class="hint">The crawler obeys each site's robots.txt and waits between requests to the same site. The Internet Archive only allows about 13 requests a minute, so archive crawls are slow: roughly 6,000 pages and images in a night. With no start addresses, Kuva describes your last search image and asks search services where to begin: Openverse, Wikimedia Commons, the Internet Archive, Marginalia and Flickr's public feed for free, plus Google Lens, Google Images, Brave, Mojeek, Flickr search, Tumblr, Naver Blog and Daum (Kakao) search if you add their keys in Settings. Tumblr, Naver and Tistory blogs work as start addresses too (name.tumblr.com, tumblr.com/name, blog.naver.com/id, name.tistory.com).</p>
       <div class="actions">
@@ -346,7 +348,7 @@ $("#crawlForm").onsubmit = async e => {
     max_hours: num("max_hours"), max_depth: num("max_depth") ?? 3, follow_other_sites: f.follow_other_sites.checked,
     max_results: num("max_results"), max_disk_mb: num("max_disk_mb"),
     use_wayback: f.use_wayback.checked, date_from: f.date_from.value || null, date_to: f.date_to.value || null,
-    keep_undated: f.keep_undated.checked,
+    keep_undated: f.keep_undated.checked, wayback_snapshots: num("wayback_snapshots") || 12,
   };
   const r = await fetch(`/api/crawl?use_last_search=${f.use_last_search.checked}`, {
     method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) });

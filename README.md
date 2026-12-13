@@ -58,6 +58,18 @@ full image and the page it came from.
   that have vanished from the live web can still be found this way. The archive only
   allows about 13 requests a minute, so this part is slow: roughly 6,000 pages and
   images per night. If the archive asks Kuva to slow down, it pauses for about 5 minutes.
+- **Wayback calendar links:** paste the address of a Wayback Machine calendar as a start
+  address, such as `web.archive.org/web/*/example.com/gallery` or one opened at a year
+  (`web.archive.org/web/2009*/example.com`). The calendar itself is built by JavaScript,
+  so Kuva asks the archive's CDX API for that page's captures (one a day at most) within
+  your dates and the calendar's year, picks *Archived copies of each start page* (12 by
+  default) spread evenly across them, and fetches each in its raw form. Links inside a
+  copy are followed inside the archive, to the same site's pages from about the same
+  time (the archive serves the nearest capture); pictures are dated by their capture.
+  `web.archive.org/web/*/example.com/*` takes the first copy of every archived address
+  on the site instead, and a single snapshot link (`web.archive.org/web/20090314092653/…`)
+  works too. With *Also crawl Internet Archive copies*, each ordinary start page gets the
+  same spread of copies.
 - Any site that answers "too many requests" is paused automatically.
 
 - **Automatic start points:** leave the start addresses empty after a search and Kuva
