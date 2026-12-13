@@ -161,6 +161,7 @@ def create_app(kuva: Kuva) -> FastAPI:
                 return
             job.seeds = sp.urls
             job.direct = sp.direct
+            job.known_dates = sp.dates
             job.start_info = info
             await kuva.crawler.run(job)
 

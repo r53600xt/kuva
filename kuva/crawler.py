@@ -66,6 +66,8 @@ class CrawlJob:
     start_info: dict | None = None
     # Pictures a source handed over directly (seeds.DirectImage), e.g. from Flickr or Tumblr.
     direct: list = field(default_factory=list)
+    # Posting dates a source already told us for page addresses (e.g. from a blog search API).
+    known_dates: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -150,14 +152,18 @@ class Crawler:
         rp = self._robots[origin]
         return True if rp is None else rp.can_fetch(self.settings.user_agent, url)
 
-    async def _get(self, client: httpx.AsyncClient, url: str, limit: int) -> httpx.Response | None:
+    async def _get(self, client: httpx.AsyncClient, url: str, limit: int,
+                   referer: str | None = None) -> httpx.Response | None:
         if not await self._allowed(client, url):
             self.status.blocked_by_robots += 1
             return None
         host = urlparse(url).netloc
         await self._wait_turn(host)
         try:
-            async with client.stream("GET", url) as r:
+            # Like a browser, say which page an image is shown on; some image servers
+            # (Naver's, for one) only serve pictures to their own pages.
+            headers = {"Referer": referer} if referer else None
+            async with client.stream("GET", url, headers=headers) as r:
                 if r.status_code in (429, 503):
                     self._back_off(host, r.headers.get("retry-after"))
                     return None
@@ -210,7 +216,7 @@ class Crawler:
         for found in page.images:
             if self._cancel.is_set() or self.db.has_image(found.url):
                 continue
-            r = await self._get(client, found.url, MAX_IMAGE_BYTES)
+            r = await self._get(client, found.url, MAX_IMAGE_BYTES, referer=page.url)
             if r is None or not r.headers.get("content-type", "").startswith("image/"):
                 continue
             try:
@@ -276,6 +282,7 @@ class Crawler:
         self._cancel.clear()
         deadline = time.monotonic() + job.max_hours * 3600 if job.max_hours else None
         seeds = list(dict.fromkeys(u for s in job.seeds for u in expand_seed(s)))
+        known_dates: dict[str, str] = dict(job.known_dates)
         seed_hosts = {urlparse(s).netloc for s in seeds}
         counter = itertools.count()
         frontier: list[tuple[float, int, str, int]] = []
@@ -311,6 +318,8 @@ class Crawler:
                 except Exception:  # malformed HTML should never stop a night's crawl
                     self.status.errors += 1
                     return
+                if not page.published and (d := known_dates.get(url) or known_dates.get(page.url)):
+                    page.published, page.date_source = d, "page"
                 if archived:
                     ts, original = archived
                     self.status.archived_pages += 1
@@ -361,6 +370,8 @@ class Crawler:
                     self.status.errors += 1
                     return
                 for post in posts:
+                    if post.published:
+                        known_dates.setdefault(post.url, post.published)
                     if self._stop_reason(job, deadline):
                         return
                     await self._process_images(client, post, job, job.max_disk_mb)
