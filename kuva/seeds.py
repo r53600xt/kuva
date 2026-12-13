@@ -22,6 +22,7 @@ import httpx
 import numpy as np
 from PIL import Image
 
+from .config import SECRET_KEYS
 from .dates import parse_date
 
 SERPAPI_SEARCH = "https://serpapi.com/search"
@@ -252,6 +253,8 @@ async def marginalia_pages(client: httpx.AsyncClient, key: str, query: str) -> l
     """Marginalia: an independent search engine for small, non-commercial websites."""
     r = await client.get(MARGINALIA_API, params={"query": query, "count": "100"},
                          headers={"API-Key": key or "public"})
+    if r.status_code == 429:
+        return []  # the shared public key is busy; skip quietly this time
     r.raise_for_status()
     return [i["url"] for i in r.json().get("results", []) if i.get("url")]
 
@@ -439,6 +442,26 @@ async def naver_blog_posts(client: httpx.AsyncClient, key_id: str, key: str, ter
     return posts, feeds, dates
 
 
+def explain(e: Exception, settings) -> str:
+    """A short, plain error message with every key removed from it."""
+    if isinstance(e, httpx.HTTPStatusError):
+        code = e.response.status_code
+        if code in (401, 403):
+            text = "the service did not accept the key. Check the key in Settings."
+        elif code == 429:
+            text = "too many requests for now; try again later."
+        else:
+            text = f"the service answered with error {code}."
+    else:
+        text = str(e).split("\n")[0]
+    text = re.sub(r"(api_key|key|token)=[^&\s']+", r"\1=***", text)
+    for k in SECRET_KEYS:
+        v = getattr(settings, k, "")
+        if v and len(v) > 3 and v != "public":
+            text = text.replace(v, "***")
+    return text
+
+
 def _urls_in(items) -> list[str]:
     return [i["url"] for i in items if isinstance(i, dict) and isinstance(i.get("url"), str)]
 
@@ -468,7 +491,7 @@ async def find_start_points(
                     return name, list(got[0]) + list(got[1])
                 return name, list(got)
             except (httpx.HTTPError, RuntimeError, ValueError, KeyError) as e:
-                sp.notes.append(f"{name} failed: {e}")
+                sp.notes.append(f"{name} failed: {explain(e, settings)}")
                 return name, []
 
         def take(found: tuple[str, list]) -> None:

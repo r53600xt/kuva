@@ -87,3 +87,25 @@ def test_keys_are_saved_whole_and_shown_by_their_last_characters(tmp_path):
     assert kuva.settings.serpapi_key == key
     client.post("/api/settings", json={"serpapi_key": ""})  # Remove
     assert kuva.settings.serpapi_key == ""
+
+
+def test_key_saved_with_the_old_placeholder_in_front_is_repaired(tmp_path):
+    import json
+    key = "ab12" * 16
+    (tmp_path / "settings.json").write_text(json.dumps({"serpapi_key": "set" + key, "brave_key": "setBSAx"}))
+    kuva = Kuva(tmp_path, embedder=HashEmbedder())
+    assert kuva.settings.serpapi_key == key
+    assert kuva.settings.brave_key == "setBSAx"  # unknown format: left alone
+
+
+async def test_errors_never_show_keys():
+    import httpx
+
+    from kuva.config import Settings
+    from kuva.seeds import explain
+    s = Settings(serpapi_key="secretkey123")
+    req = httpx.Request("GET", "https://serpapi.com/search?engine=x&api_key=secretkey123")
+    err = httpx.HTTPStatusError("Client error '401' for url 'https://serpapi.com/search?api_key=secretkey123'",
+                                request=req, response=httpx.Response(401, request=req))
+    assert "secretkey123" not in explain(err, s) and "did not accept the key" in explain(err, s)
+    assert "secretkey123" not in explain(RuntimeError("bad key secretkey123"), s)

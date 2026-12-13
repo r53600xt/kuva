@@ -6,6 +6,7 @@ The settings page in the app edits these; the CLI reads them too.
 from __future__ import annotations
 
 import json
+import re
 import os
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
@@ -62,7 +63,16 @@ class Settings:
             return cls()
         raw = json.loads(path.read_text(encoding="utf-8"))
         known = {f.name for f in fields(cls)}
-        return cls(**{k: v for k, v in raw.items() if k in known})
+        settings = cls(**{k: v for k, v in raw.items() if k in known})
+        settings.repair_keys()
+        return settings
+
+    def repair_keys(self) -> None:
+        """Undo a bug in versions before 0.5.2: the key field showed the word "set", and
+        a key pasted after it was saved as "set" + key. Only SerpApi keys have a fixed
+        format (64 hex characters), so only they can be repaired safely."""
+        if re.fullmatch(r"set[0-9a-f]{64}", self.serpapi_key or ""):
+            self.serpapi_key = self.serpapi_key[3:]
 
     def save(self, data_dir: Path) -> None:
         data_dir.mkdir(parents=True, exist_ok=True)
@@ -72,6 +82,7 @@ class Settings:
         for f in fields(self):
             if f.name in values and values[f.name] is not None:
                 setattr(self, f.name, type(getattr(self, f.name))(values[f.name]))
+        self.repair_keys()
 
     def public_dict(self) -> dict:
         d = asdict(self)
