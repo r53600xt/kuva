@@ -20,9 +20,12 @@ META_KEYS = [
     ("name", "dc.date.issued"),
     ("name", "dcterms.created"),
     ("itemprop", "datePublished"),
+    ("property", "og:regDate"),  # Tistory: 20230512143000
 ]
 
 _ISO = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
+_STAMP = re.compile(r"^(\d{4})(\d{2})(\d{2})\d{6}$")  # 20230512143000
+_DOTTED = re.compile(r"^(\d{4})\.\s*(\d{1,2})\.\s*(\d{1,2})\.?(\s|$)")  # 2023. 5. 12. 14:30 (Korean)
 
 
 def parse_date(value: str | None) -> str | None:
@@ -30,7 +33,7 @@ def parse_date(value: str | None) -> str | None:
     if not value:
         return None
     value = value.strip()
-    m = _ISO.search(value)
+    m = _ISO.search(value) or _STAMP.match(value) or _DOTTED.match(value)
     if m:
         try:
             return date(int(m[1]), int(m[2]), int(m[3])).isoformat()
