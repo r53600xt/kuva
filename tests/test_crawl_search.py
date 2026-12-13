@@ -142,3 +142,46 @@ async def test_search_uses_both_image_and_words(env):
     by_words = idx.search(Query(vector=img_vec, text_vector=red_vec, image_weight=0.0))
     assert by_image[0].url == "https://ex.com/blue.jpg"
     assert by_words[0].url != "https://ex.com/blue.jpg"
+
+
+RSS = b"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Old cars</title>
+<item><title>Red one</title><link>https://oldcars.tumblr.com/post/1</link>
+<pubDate>Tue, 03 Mar 2015 10:00:00 GMT</pubDate>
+<description>&lt;p&gt;&lt;img src="https://64.media.tumblr.com/red.jpg"/&gt;&lt;/p&gt;</description></item>
+<item><title>Blue one</title><link>https://oldcars.tumblr.com/post/2</link>
+<pubDate>Wed, 04 Mar 2020 10:00:00 GMT</pubDate>
+<description>&lt;img src="https://64.media.tumblr.com/blue.jpg"&gt;</description></item>
+</channel></rss>"""
+
+
+async def test_tumblr_blog_is_read_through_its_feed_with_post_dates(env):
+    settings, db, thumbs, emb = env
+    web = FakeWeb({
+        "https://oldcars.tumblr.com/rss": ("application/rss+xml; charset=utf-8", RSS, {}),
+        "https://64.media.tumblr.com/red.jpg": ("image/jpeg", RED_CIRCLE, {}),
+        "https://64.media.tumblr.com/blue.jpg": ("image/jpeg", BLUE_BAR, {}),
+    })
+    st = await Crawler(db, thumbs, emb, settings, transport=web.transport).run(
+        CrawlJob(seeds=["https://www.tumblr.com/oldcars"], max_depth=0))
+    assert st.state == "finished"
+    assert "https://oldcars.tumblr.com/rss" in web.requests and "https://oldcars.tumblr.com/" in web.requests
+    rows = {r.url: (r.page_url, r.published) for r in SearchIndex(db).search(Query())}
+    assert rows["https://64.media.tumblr.com/red.jpg"] == ("https://oldcars.tumblr.com/post/1", "2015-03-03")
+    assert rows["https://64.media.tumblr.com/blue.jpg"] == ("https://oldcars.tumblr.com/post/2", "2020-03-04")
+
+
+async def test_pictures_handed_over_by_a_source_are_matched(env):
+    from kuva.seeds import DirectImage
+    settings, db, thumbs, emb = env
+    web = FakeWeb({"https://live.staticflickr.com/9_l.jpg": ("image/jpeg", RED_CIRCLE, {})})
+    im = Image.open(io.BytesIO(RED_CIRCLE))
+    target = Target(vector=emb.embed_images([im])[0], phash=perceptual_hash(im), threshold=0.95)
+    st = await Crawler(db, thumbs, emb, settings, transport=web.transport).run(CrawlJob(
+        seeds=[], target=target,
+        direct=[DirectImage("https://live.staticflickr.com/9_l.jpg", "https://www.flickr.com/photos/o/9/",
+                            "Red", "2014-05-13")]))
+    assert st.matches == 1
+    assert not any("www.flickr.com" in u for u in web.requests)
+    r = SearchIndex(db).search(Query())[0]
+    assert (r.page_url, r.published) == ("https://www.flickr.com/photos/o/9/", "2014-05-13")

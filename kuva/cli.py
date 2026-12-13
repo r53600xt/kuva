@@ -123,6 +123,7 @@ async def _hunt(kuva, args) -> None:
         text_vector = kuva.embedder.embed_text(args.words)
     seeds = [x if x.startswith(("http://", "https://")) else "https://" + x for x in args.start]
     info = None
+    direct = []
     if not seeds:
         print("Finding start points…")
         sp = await find_start_points(embedder=kuva.embedder, settings=kuva.settings, image=image,
@@ -133,9 +134,10 @@ async def _hunt(kuva, args) -> None:
         for note in sp.notes:
             print(note)
         print("Start points:", ", ".join(f"{v} from {k}" for k, v in sp.counts().items()) or "none")
-        if not sp.urls:
+        if not sp.urls and not sp.direct:
             raise SystemExit("No start points found; give some with --start.")
         seeds = sp.urls
+        direct = sp.direct
         info = {"description": sp.description, "counts": sp.counts(), "notes": sp.notes}
     s = kuva.settings
     job = CrawlJob(seeds=seeds, max_pages=args.max_pages, max_hours=args.hours, max_depth=args.depth,
@@ -144,7 +146,8 @@ async def _hunt(kuva, args) -> None:
                    target=Target(vector=vector, phash=phash, text_vector=text_vector,
                                  image_weight=args.image_weight / 100, threshold=s.similarity_threshold,
                                  exact_distance=s.exact_hash_distance),
-                   use_wayback=args.wayback, wayback_from=args.date_from, wayback_to=args.date_to)
+                   use_wayback=args.wayback, wayback_from=args.date_from, wayback_to=args.date_to,
+                   direct=direct)
     task = asyncio.create_task(kuva.crawler.run(job))
     try:
         while not task.done():

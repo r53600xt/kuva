@@ -100,3 +100,89 @@ def parse_page(html: str, base_url: str) -> PageInfo:
         seen_links.add(u)
         info.links.append(u)
     return info
+
+
+FEED_TYPES = ("application/rss+xml", "application/atom+xml", "application/xml", "text/xml",
+              "application/rdf+xml")
+
+
+def looks_like_feed(content_type: str, text: str) -> bool:
+    ct = content_type.split(";")[0].strip().lower()
+    if ct in FEED_TYPES:
+        return True
+    head = text[:500].lstrip().lower()
+    return head.startswith("<?xml") and ("<rss" in head or "<feed" in head)
+
+
+def parse_feed(xml: str, base_url: str) -> list[PageInfo]:
+    """An RSS or Atom feed (such as a Tumblr blog's /rss) as one page per post.
+
+    Each post keeps its own link and date, so pictures get the date they were posted.
+    """
+    from .dates import parse_date
+
+    soup = BeautifulSoup(xml, "xml")
+    out: list[PageInfo] = []
+    for item in soup.find_all(["item", "entry"]):
+        link_tag = item.find("link")
+        link = None
+        if link_tag is not None:
+            link = link_tag.get("href") or link_tag.get_text(strip=True)
+        link = _clean(urljoin(base_url, link)) if link else None
+        if not link:
+            continue
+        when = None
+        for name in ("pubDate", "published", "updated", "date"):
+            t = item.find(name)
+            if t is not None and (when := parse_date(t.get_text(strip=True))):
+                break
+        title_tag = item.find("title")
+        title = title_tag.get_text(strip=True) if title_tag is not None else None
+        page = PageInfo(url=link, title=title or None, published=when, date_source="page" if when else None)
+        seen: set[str] = set()
+        for name in ("description", "encoded", "content", "summary"):
+            for t in item.find_all(name):
+                body = t.get_text()
+                if "<" in body:
+                    for img in parse_page(body, link).images:
+                        if img.url not in seen:
+                            seen.add(img.url)
+                            page.images.append(img)
+        for t in item.find_all(["enclosure", "content", "thumbnail"]):
+            u = t.get("url")
+            if u and (t.get("type", "image").startswith("image") or t.name == "thumbnail"):
+                u = _clean(urljoin(link, u))
+                if u and u not in seen:
+                    seen.add(u)
+                    page.images.append(FoundImage(u, title))
+        page.links = [link]
+        out.append(page)
+    return out
+
+
+def tumblr_blog(url: str) -> str | None:
+    """The blog name in a Tumblr address (name.tumblr.com or tumblr.com/name), else None."""
+    p = urlparse(url)
+    host = p.netloc.lower().split(":")[0]
+    if host.endswith(".tumblr.com") and host not in ("www.tumblr.com", "api.tumblr.com") \
+            and not host.endswith(".media.tumblr.com"):
+        return host[: -len(".tumblr.com")]
+    if host in ("tumblr.com", "www.tumblr.com"):
+        first = p.path.strip("/").split("/")[0]
+        if first and first not in ("tagged", "search", "explore", "dashboard", "blog", "login", "register",
+                                   "settings", "docs", "policy", "about", "help", "privacy"):
+            return first
+    return None
+
+
+def expand_seed(url: str) -> list[str]:
+    """Extra start addresses for sites that need them.
+
+    Tumblr's own pages (tumblr.com/name) are built by JavaScript, so Kuva also starts from
+    the blog's classic address and its RSS feed, which list posts with pictures and dates.
+    """
+    name = tumblr_blog(url)
+    if not name:
+        return [url]
+    out = [url, f"https://{name}.tumblr.com/", f"https://{name}.tumblr.com/rss"]
+    return list(dict.fromkeys(out))
