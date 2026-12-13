@@ -229,6 +229,7 @@ def create_app(kuva: Kuva) -> FastAPI:
             job.seeds = sp.urls
             job.direct = sp.direct
             job.known_dates = sp.dates
+            job.seed_sources = dict(sp.reasons)
             job.start_info = info
             await kuva.crawler.run(job)
 
@@ -253,6 +254,35 @@ def create_app(kuva: Kuva) -> FastAPI:
              "width": r.width, "height": r.height, "similarity": None, "exact": None}
             for r in rows.values()
         ]}
+
+    @app.get("/api/crawl/closest")
+    def crawl_closest():
+        """The closest pictures the last hunt saw, matched or not, with their scores."""
+        st = kuva.crawler.status
+        best = sorted(st.closest, reverse=True)
+        rows = kuva.db.get_images([i for _, i in best])
+        return {"threshold": kuva.settings.similarity_threshold, "sources": st.sources,
+                "score_buckets": st.score_buckets, "results": [
+            {"id": r.id, "url": r.url, "page_url": r.page_url, "page_title": r.page_title, "alt": r.alt,
+             "thumb": r.thumb_path, "published": r.published, "date_source": r.date_source,
+             "width": r.width, "height": r.height, "similarity": score, "exact": score >= 1.0}
+            for score, i in best if (r := rows.get(i))]}
+
+    @app.post("/api/diagnose")
+    async def run_diagnosis(image: UploadFile = File(...), crop: str = Form("")):
+        """Test whether matching recognises edited copies of a picture (see diagnose.py)."""
+        from .diagnose import diagnose
+        data = await image.read()
+        fp, _, im = await asyncio.to_thread(kuva.query_from, data, None, crop or None)
+        async with kuva.crawler._embed_lock:
+            report = await asyncio.to_thread(diagnose, kuva.embedder, kuva.index, im, fp,
+                                             kuva.settings.similarity_threshold, kuva.settings.exact_hash_distance)
+        if report["copies_found"] >= 8 and report["index"]["close"] == 0 and not kuva.settings.serpapi_key:
+            report["verdict"] += (" Without a SerpApi key, hunts choose start pages from words only, so they "
+                                  "rarely land where your picture is. Adding the free SerpApi key lets Google "
+                                  "Lens point the hunt at pages that show this picture.")
+        report["reindex"] = dict(kuva.reindex)
+        return report
 
     @app.post("/api/images/delete")
     def delete_images(body: dict):
