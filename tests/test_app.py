@@ -58,3 +58,10 @@ def test_any_concurrency_value_is_accepted(tmp_path):
     client = TestClient(create_app(Kuva(tmp_path, embedder=HashEmbedder())))
     r = client.post("/api/settings", json={"max_concurrency": 1000})
     assert r.json()["settings"]["max_concurrency"] == 1000
+
+
+def test_browse_endpoint_pages(tmp_path):
+    client = TestClient(create_app(Kuva(tmp_path, embedder=HashEmbedder())))
+    r = client.post("/api/search", data={"offset": "0", "page_size": "500"})
+    body = r.json()
+    assert r.status_code == 200 and body["total"] == 0 and body["page_size"] == 200

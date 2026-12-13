@@ -19,7 +19,7 @@ class Query:
     date_from: str | None = None         # ISO date, inclusive
     date_to: str | None = None           # ISO date, inclusive
     include_undated: bool = True
-    limit: int = 300
+    limit: int | None = None              # cap on the total number of results
     min_similarity: float = 0.0
 
 
@@ -31,7 +31,7 @@ class Result:
     page_title: str | None
     alt: str | None
     thumb: str
-    similarity: float
+    similarity: float | None
     exact: bool
     published: str | None
     date_source: str | None
@@ -61,57 +61,56 @@ class SearchIndex:
                 self._version = self.db.version
 
     def search(self, q: Query) -> list[Result]:
+        """First page of results, as many as `q.limit` (all when it is None)."""
+        return self.search_page(q, offset=0, page_size=q.limit or 10**9)[0]
+
+    def search_page(self, q: Query, offset: int = 0, page_size: int = 200) -> tuple[list[Result], int]:
+        """One page of results plus the total number of results.
+
+        With neither an image nor words, every indexed image matches, newest first.
+        `q.limit` caps the total number of results (None means no cap).
+        """
         self._refresh()
         ids, mat, hashes = self._ids, self._mat, self._hashes
         if len(ids) == 0:
-            return []
+            return [], 0
 
-        if q.vector is not None:
-            sims = mat @ q.vector.astype(np.float32)
-        else:
-            sims = np.zeros(len(ids), dtype=np.float32)
+        mask = np.ones(len(ids), dtype=bool)
+        words = (q.keyword or "").lower().split()
+        if words or q.date_from or q.date_to:
+            allowed = self.db.filter_ids(words, q.date_from, q.date_to, q.include_undated)
+            mask &= np.isin(ids, allowed)
 
+        sims = mat @ q.vector.astype(np.float32) if q.vector is not None else np.zeros(len(ids), np.float32)
         exact = np.zeros(len(ids), dtype=bool)
         if q.phash:
             exact = np.array([hash_distance(q.phash, h) <= self.exact_distance for h in hashes])
+        if q.vector is not None and q.min_similarity > 0:
+            mask &= exact | (sims >= q.min_similarity)
 
-        # Exact copies first, then by similarity.
-        score = sims + exact.astype(np.float32) * 10.0
-        order = np.argsort(-score)
-        if q.vector is not None:
-            order = [i for i in order if exact[i] or sims[i] >= q.min_similarity]
+        if q.vector is not None or q.phash:
+            # Exact copies first, then by similarity.
+            order = np.argsort(-(sims + exact.astype(np.float32) * 10.0), kind="stable")
+        else:
+            order = np.argsort(-ids, kind="stable")  # newest first
+        order = order[mask[order]]
+        if q.limit:
+            order = order[:q.limit]
+        total = int(len(order))
 
-        # Fetch rows in chunks and filter until we have enough.
+        page = order[offset:offset + page_size]
+        rows = self.db.get_images([int(ids[i]) for i in page])
         out: list[Result] = []
-        kw = (q.keyword or "").lower().split()
-        step = max(q.limit * 2, 200)
-        for start in range(0, len(order), step):
-            chunk = [int(ids[i]) for i in order[start:start + step]]
-            rows = self.db.get_images(chunk)
-            for i in order[start:start + step]:
-                row = rows.get(int(ids[i]))
-                if row is None:
-                    continue
-                if kw:
-                    text = f"{row.alt or ''} {row.page_title or ''} {row.page_url}".lower()
-                    if not all(w in text for w in kw):
-                        continue
-                if row.published:
-                    if q.date_from and row.published < q.date_from:
-                        continue
-                    if q.date_to and row.published > q.date_to:
-                        continue
-                elif (q.date_from or q.date_to) and not q.include_undated:
-                    continue
-                out.append(Result(
-                    id=row.id, url=row.url, page_url=row.page_url, page_title=row.page_title,
-                    alt=row.alt, thumb=row.thumb_path, similarity=round(float(sims[i]), 4),
-                    exact=bool(exact[i]), published=row.published, date_source=row.date_source,
-                    width=row.width, height=row.height,
-                ))
-                if len(out) >= q.limit:
-                    break
-            if len(out) >= q.limit:
-                break
+        for i in page:
+            row = rows.get(int(ids[i]))
+            if row is None:
+                continue
+            out.append(Result(
+                id=row.id, url=row.url, page_url=row.page_url, page_title=row.page_title,
+                alt=row.alt, thumb=row.thumb_path,
+                similarity=round(float(sims[i]), 4) if q.vector is not None else None,
+                exact=bool(exact[i]), published=row.published, date_source=row.date_source,
+                width=row.width, height=row.height,
+            ))
         self.db.touch([r.id for r in out])
-        return out
+        return out, total

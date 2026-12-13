@@ -50,6 +50,11 @@
   .del { position:absolute; top:6px; right:6px; width:26px; height:26px; border-radius:13px; border:none; cursor:pointer;
          background:rgba(0,0,0,.55); color:#fff; font-size:15px; line-height:26px; opacity:0; transition:opacity .15s; }
   .item:hover .del { opacity:1; }
+  .pager { display:flex; gap:10px; align-items:center; justify-content:center; margin-top:16px; flex-wrap:wrap; }
+  .pager:empty { display:none; }
+  .pager button { background:var(--card); color:var(--ink); border:1px solid var(--line); border-radius:6px; padding:6px 12px; font:inherit; cursor:pointer; }
+  .pager button:disabled { opacity:.4; cursor:default; }
+  .pager input { width:70px; text-align:center; }
   .hint { color:var(--muted); font-size:13px; grid-column: 1 / -1; margin:0; }
 </style>
 </head>
@@ -75,7 +80,7 @@
       <label>Keyword (must appear in alt text or page title)<input name="keyword"></label>
       <label>Posted online from<input type="date" name="date_from"></label>
       <label>Posted online to<input type="date" name="date_to"></label>
-      <label>Number of results<input type="number" name="limit" value="300" min="1" max="5000"></label>
+      <label>Number of results (empty = all)<input type="number" name="limit" min="1" placeholder="all"></label>
       <label class="check"><input type="checkbox" name="include_undated" checked> Include images with no known date</label>
       <div class="actions">
         <button class="primary" type="submit">Search</button>
@@ -84,7 +89,9 @@
         <span class="status" id="searchStatus"></span>
       </div>
     </form>
+    <div class="pager" id="pagerTop"></div>
     <div class="grid" id="results"></div>
+    <div class="pager" id="pagerBottom"></div>
   </section>
 
   <section id="crawl">
@@ -136,6 +143,7 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
   document.querySelectorAll("section").forEach(s => s.classList.toggle("on", s.id === b.dataset.tab));
   if (b.dataset.tab === "settings") loadSettings();
+  if (b.dataset.tab === "search" && (!lastQuery || (!lastQuery.get("image") && !lastQuery.get("words")))) runSearch(lastQuery || queryForm(), lastQuery ? page : 0);
 });
 
 // ---- image picker
@@ -164,21 +172,65 @@ function card(r) {
     </div></div>`;
 }
 
-// ---- search
-$("#searchForm").onsubmit = async e => {
-  e.preventDefault();
-  const fd = new FormData(e.target);
-  fd.set("include_undated", e.target.include_undated.checked);
-  if (!file.files[0]) fd.delete("image"); else fd.set("image", file.files[0]);
+// ---- search (results come in pages of up to 200)
+const PAGE = 200;
+let lastQuery = null, page = 0, total = 0;
+
+function queryForm() {
+  const f = $("#searchForm"), fd = new FormData(f);
+  fd.set("include_undated", f.include_undated.checked);
+  if (file.files[0]) fd.set("image", file.files[0]); else fd.delete("image");
+  return fd;
+}
+
+async function runSearch(fd, toPage) {
+  const body = new FormData();
+  for (const [k, v] of fd.entries()) body.append(k, v);
+  body.set("offset", toPage * PAGE);
+  body.set("page_size", PAGE);
   $("#searchStatus").textContent = "Searching…";
-  const r = await fetch("/api/search", { method: "POST", body: fd });
+  const r = await fetch("/api/search", { method: "POST", body });
   const data = await r.json();
   if (!r.ok) { $("#searchStatus").textContent = data.detail || "Search failed"; return; }
-  $("#searchStatus").textContent = `${data.count} results from ${data.indexed.toLocaleString()} indexed images`;
+  lastQuery = fd; page = toPage; total = data.total;
+  const browsing = !fd.get("image") && !fd.get("words");
+  const what = browsing ? "images" : "results";
+  const first = total ? toPage * PAGE + 1 : 0, last = toPage * PAGE + data.count;
+  $("#searchStatus").textContent = total
+    ? `${total.toLocaleString()} ${what}${browsing ? "" : ` from ${data.indexed.toLocaleString()} indexed`}, showing ${first.toLocaleString()}–${last.toLocaleString()}`
+    : (data.indexed ? "No results" : "The index is empty. Start a crawl in the Crawl tab.");
   $("#results").innerHTML = data.results.map(card).join("");
-  $("#huntBtn").hidden = !(file.files[0] || fd.get("words"));
+  renderPager();
+  $("#huntBtn").hidden = browsing;
   $("#delShown").hidden = data.count === 0;
-};
+}
+
+function renderPager() {
+  const pages = Math.max(1, Math.ceil(total / PAGE));
+  const html = pages <= 1 ? "" : `
+    <button data-go="0" ${page === 0 ? "disabled" : ""}>« First</button>
+    <button data-go="${page - 1}" ${page === 0 ? "disabled" : ""}>‹ Previous</button>
+    <span>Page <input type="number" min="1" max="${pages}" value="${page + 1}" class="pageInput"> of ${pages}</span>
+    <button data-go="${page + 1}" ${page >= pages - 1 ? "disabled" : ""}>Next ›</button>
+    <button data-go="${pages - 1}" ${page >= pages - 1 ? "disabled" : ""}>Last »</button>`;
+  $("#pagerTop").innerHTML = html;
+  $("#pagerBottom").innerHTML = html;
+}
+document.addEventListener("click", e => {
+  const go = e.target.dataset && e.target.dataset.go;
+  if (go !== undefined && lastQuery) {
+    runSearch(lastQuery, Number(go));
+    if (e.target.closest("#pagerBottom")) $("#pagerTop").scrollIntoView({ behavior: "smooth" });
+  }
+});
+document.addEventListener("change", e => {
+  if (e.target.classList.contains("pageInput") && lastQuery) {
+    const pages = Math.max(1, Math.ceil(total / PAGE));
+    runSearch(lastQuery, Math.min(pages, Math.max(1, Number(e.target.value) || 1)) - 1);
+  }
+});
+
+$("#searchForm").onsubmit = e => { e.preventDefault(); runSearch(queryForm(), 0); };
 $("#huntBtn").onclick = () => { document.querySelector('nav button[data-tab="crawl"]').click(); $("#useLast").checked = true; };
 
 // ---- crawl
@@ -240,6 +292,11 @@ async function deleteIds(ids) {
   if (!r.ok) return;
   ids.forEach(id => document.querySelectorAll(`.item[data-id="${id}"]`).forEach(el => el.remove()));
   refreshCount();
+  if (lastQuery && !document.querySelector("#results .item")) {
+    // The page emptied: reload it (or the previous one) so the grid stays full.
+    const pages = Math.max(1, Math.ceil((total - ids.length) / PAGE));
+    runSearch(lastQuery, Math.min(page, pages - 1));
+  }
 }
 const idsIn = sel => [...document.querySelectorAll(`${sel} .item`)].map(el => Number(el.dataset.id));
 document.addEventListener("click", e => {
@@ -276,7 +333,7 @@ async function refreshCount() {
   const d = await (await fetch("/api/settings")).json();
   $("#indexed").textContent = `${d.indexed.toLocaleString()} images indexed`;
 }
-refreshCount(); pollCrawl();
+refreshCount(); pollCrawl(); runSearch(queryForm(), 0);
 </script>
 </body>
 </html>
