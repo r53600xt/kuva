@@ -18,6 +18,9 @@ def default_data_dir() -> Path:
     return Path.home() / "kuva-data"
 
 
+SECRET_KEYS = ("serpapi_key", "brave_key", "mojeek_key", "flickr_key", "marginalia_key")
+
+
 @dataclass
 class Settings:
     # Upper limit for the shared index of everything ever crawled (thumbnails +
@@ -38,6 +41,11 @@ class Settings:
     clip_pretrained: str = "laion2b_s32b_b82k"
     # Optional SerpApi key, used only for choosing start points (stage 3).
     serpapi_key: str = ""
+    # Optional keys for more start-point sources. Free sources need none.
+    brave_key: str = ""        # Brave Search API: $5 free credit a month (about 1,000 searches)
+    mojeek_key: str = ""       # Mojeek Search API: free credit, then about £2 per 1,000 searches
+    flickr_key: str = ""       # Flickr API: needs a Flickr Pro account
+    marginalia_key: str = "public"  # Marginalia: shared "public" key, or a free personal key by email
     user_agent: str = "kuva/0.1 (personal image search crawler; respects robots.txt)"
 
     @classmethod
@@ -60,5 +68,6 @@ class Settings:
 
     def public_dict(self) -> dict:
         d = asdict(self)
-        d["serpapi_key"] = "set" if self.serpapi_key else ""
+        for k in SECRET_KEYS:
+            d[k] = "set" if getattr(self, k) and getattr(self, k) != "public" else ""
         return d

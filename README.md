@@ -35,14 +35,25 @@ full image and the page it came from.
   images per night. If the archive asks Kuva to slow down, it pauses for about 5 minutes.
 - Any site that answers "too many requests" is paused automatically.
 
-- **Automatic start points (stage 3):** leave the start addresses empty after a search
-  and Kuva picks them itself. It describes your image with CLIP (shown as *Kuva sees:
-  …*), then asks Google Lens for pages that already show similar images, Google Images
-  for pages matching the description, your keyword and date range, and Wikimedia Commons
-  for freely licensed photos. Google Lens and Google Images need a free
-  [SerpApi](https://serpapi.com) key in Settings (250 searches a month; one hunt uses
-  about 3). Without a key only Wikimedia Commons is used. The crawler then favours the
-  sites that produce matches. Archive crawling covers the first 10 sites found.
+- **Automatic start points:** leave the start addresses empty after a search and Kuva
+  picks them itself. It describes your image with CLIP (shown as *Kuva sees: …*), then
+  asks these sources where similar pictures are, using the description, your keyword
+  and your date range:
+
+  | Source | Key | What it adds |
+  | --- | --- | --- |
+  | Openverse | none | Openly licensed images from Flickr, Wikimedia, museums and more |
+  | Wikimedia Commons | none | Freely licensed photos |
+  | Internet Archive | none | Image collections, limited to your date range |
+  | Marginalia | none (shared key; a personal one is free by email) | Small independent websites |
+  | Brave Search | [api-dashboard.search.brave.com](https://api-dashboard.search.brave.com) | Web and image results; $5 free credit a month, about 1,000 searches; card needed |
+  | Mojeek | [mojeek.com/services/search/web-search-api](https://www.mojeek.com/services/search/web-search-api/) | Independent web index; free credit, then about £2 per 1,000 searches |
+  | Flickr | [flickr.com/services/apps/create](https://www.flickr.com/services/apps/create/) | Photos by upload date; needs Flickr Pro |
+  | SerpApi | [serpapi.com](https://serpapi.com) | Google Lens (finds the same picture) and Google Images; 250 searches a month free |
+
+  Keys go in Settings. A source that fails is skipped and named on the Crawl tab. Kuva
+  never scrapes Google or other search engines directly. Archive crawling covers the
+  first 10 sites found.
 
 ## Setup on Windows
 

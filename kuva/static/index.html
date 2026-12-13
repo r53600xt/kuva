@@ -110,7 +110,7 @@
       <label class="check"><input type="checkbox" name="use_wayback"> Also crawl Internet Archive copies of these sites</label>
       <label>Archive copies from<input type="date" name="wayback_from"></label>
       <label>Archive copies to<input type="date" name="wayback_to"></label>
-      <p class="hint">The crawler obeys each site's robots.txt and waits between requests to the same site. The Internet Archive only allows about 13 requests a minute, so archive crawls are slow: roughly 6,000 pages and images in a night. With no start addresses, Kuva describes your last search image and asks Google Lens and Google Images (with a SerpApi key in Settings) and Wikimedia Commons where to begin.</p>
+      <p class="hint">The crawler obeys each site's robots.txt and waits between requests to the same site. The Internet Archive only allows about 13 requests a minute, so archive crawls are slow: roughly 6,000 pages and images in a night. With no start addresses, Kuva describes your last search image and asks search services where to begin: Openverse, Wikimedia Commons, the Internet Archive and Marginalia for free, plus Google Lens, Google Images, Brave, Mojeek and Flickr if you add their keys in Settings.</p>
       <div class="actions">
         <button class="primary" type="submit">Start crawl</button>
         <button class="secondary" type="button" id="stopBtn">Stop</button>
@@ -131,7 +131,12 @@
       <label>Seconds between requests to one site<input type="number" name="per_host_delay_s" min="0.5" step="0.5"></label>
       <label>Sites crawled at once<input type="number" name="max_concurrency" min="1" id="concurrency"><span class="warn" id="concWarn" hidden>Above 200, your connection or router may struggle and more sites may block you. Each site still gets only one request at a time.</span></label>
       <label>Skip images smaller than (pixels)<input type="number" name="min_image_side" min="16"></label>
-      <label>SerpApi key (optional)<input type="password" name="serpapi_key" autocomplete="off"></label>
+      <p class="hint"><b>Start-point sources.</b> Openverse, Wikimedia Commons, the Internet Archive and Marginalia are free and need no key. The others are used only when you add a key.</p>
+      <label>SerpApi key (Google Lens + Google Images)<input type="password" name="serpapi_key" autocomplete="off"></label>
+      <label>Brave Search key<input type="password" name="brave_key" autocomplete="off"></label>
+      <label>Mojeek key<input type="password" name="mojeek_key" autocomplete="off"></label>
+      <label>Flickr key (needs Flickr Pro)<input type="password" name="flickr_key" autocomplete="off"></label>
+      <label>Marginalia key (empty = shared public key)<input type="password" name="marginalia_key" autocomplete="off"></label>
       <p class="hint" id="indexSize"></p>
       <div class="actions"><button class="primary" type="submit">Save settings</button><span class="status" id="settingsStatus"></span></div>
     </form>
@@ -327,7 +332,7 @@ $("#concurrency").oninput = e => { $("#concWarn").hidden = !(Number(e.target.val
 async function loadSettings() {
   const d = await (await fetch("/api/settings")).json();
   const f = $("#settingsForm");
-  for (const [k, v] of Object.entries(d.settings)) if (f[k]) f[k].value = k === "serpapi_key" ? (v ? "set" : "") : v;
+  for (const [k, v] of Object.entries(d.settings)) if (f[k]) f[k].value = k.endsWith("_key") ? (v ? "set" : "") : v;
   $("#concWarn").hidden = !(Number(f.max_concurrency.value) > 200);
   $("#indexSize").textContent = `The shared index holds ${d.indexed.toLocaleString()} images using ${d.index_mb} MB. When it passes the limit, the least recently used images are removed first.`;
 }
