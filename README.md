@@ -56,7 +56,18 @@ graphics-card version of PyTorch. After that, double-clicking start.bat opens Ku
 your browser at `http://127.0.0.1:8765` within seconds. Close the black window to stop
 it. If setup stops with an error, run start.bat again and it continues where it stopped.
 
-Data (index and thumbnails) is kept in `C:\Users\<you>\kuva-data`.
+Data (index, thumbnails and settings) is kept in `C:\Users\<you>\kuva-data`, outside
+the program folder, so updates never touch it.
+
+## Updating
+
+Double-click **update.bat**, then start.bat. The update downloads the latest version
+of the `main` branch and copies it over the program folder, leaving the installed
+environment (`.venv`) and your data alone; start.bat then installs anything new the
+update needs. While the repository is private, the first update asks once for a
+read-only GitHub token (the window explains how to make one) and keeps it in
+`kuva-data\github-token.txt`. To follow another branch, put its name in a file
+called `branch.txt` next to update.bat.
 
 <details><summary>Manual setup instead of start.bat</summary>
 

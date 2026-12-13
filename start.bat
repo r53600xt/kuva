@@ -3,8 +3,17 @@ setlocal
 cd /d "%~dp0"
 title Kuva
 
-rem ---- Already set up? Just start. ---------------------------------------
-if exist ".venv\kuva-installed.txt" goto run
+rem ---- Already set up? Start, after installing anything an update added. ---
+if not exist ".venv\kuva-installed.txt" goto setup
+fc /b "pyproject.toml" ".venv\installed-pyproject.toml" >nul 2>nul
+if not errorlevel 1 goto run
+echo  Kuva was updated; installing what the new version needs...
+".venv\Scripts\python.exe" -m pip install -e ".[clip]"
+if errorlevel 1 goto failed
+copy /y "pyproject.toml" ".venv\installed-pyproject.toml" >nul
+goto run
+
+:setup
 
 echo.
 echo  Setting up Kuva for the first time.
@@ -45,6 +54,7 @@ if errorlevel 1 goto failed
 
 "%VPY%" -c "import torch; print('  Graphics card in use:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'none (using the processor)')"
 echo done> ".venv\kuva-installed.txt"
+copy /y "pyproject.toml" ".venv\installed-pyproject.toml" >nul
 echo.
 echo  Setup finished.
 
