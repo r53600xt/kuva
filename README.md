@@ -46,48 +46,36 @@ full image and the page it came from.
 
 ## Setup on Windows
 
-1. Install **Python 3.11 or 3.12** from [python.org](https://www.python.org/downloads/)
-   and tick "Add python.exe to PATH" during install.
-2. Open **PowerShell** in the folder where you cloned this repository and create a
-   virtual environment:
+1. Install Python from [python.org](https://www.python.org/downloads/) and tick
+   "Add python.exe to PATH" on the first install screen. Any version from 3.11 up works.
+2. Download this repository (green *Code* button, then *Download ZIP*) and unzip it.
+3. Double-click **start.bat** in the unzipped folder.
 
-   ```powershell
-   py -m venv .venv
-   .venv\Scripts\Activate.ps1
-   ```
+The first run sets everything up (about 3 GB, 5 to 15 minutes), including the
+graphics-card version of PyTorch. After that, double-clicking start.bat opens Kuva in
+your browser at `http://127.0.0.1:8765` within seconds. Close the black window to stop
+it. If setup stops with an error, run start.bat again and it continues where it stopped.
 
-3. Install PyTorch with CUDA support for your RTX card. Use the install command that
-   [pytorch.org's Get Started page](https://pytorch.org/get-started/locally/) gives
-   you for *Windows, Pip, Python, CUDA*. It looks like:
+Data (index and thumbnails) is kept in `C:\Users\<you>\kuva-data`.
 
-   ```powershell
-   pip install torch --index-url https://download.pytorch.org/whl/cu126
-   ```
+<details><summary>Manual setup instead of start.bat</summary>
 
-4. Install Kuva with CLIP:
+```powershell
+py -m venv .venv
+.venv\Scripts\python -m pip install torch --index-url https://download.pytorch.org/whl/cu128
+.venv\Scripts\python -m pip install -e ".[clip]"
+.venv\Scripts\python -m kuva serve
+```
 
-   ```powershell
-   pip install -e ".[clip]"
-   ```
-
-   The first start downloads the CLIP model (about 1.7 GB) once.
-
-5. Start it:
-
-   ```powershell
-   kuva serve
-   ```
-
-   Your browser opens at `http://127.0.0.1:8765`. Data (index and thumbnails) is kept
-   in `C:\Users\<you>\kuva-data`; use `kuva --data D:\kuva-data serve` to put it on
-   another drive.
+Use `.venv\Scripts\python -m kuva --data D:\kuva-data serve` to keep the data on another drive.
+</details>
 
 You can also crawl from the command line without the app:
 
 ```powershell
-kuva crawl https://example.com/gallery --hours 8 --depth 4 --max-disk-mb 5000
-kuva crawl example.com --wayback-from 2010-01-01 --wayback-to 2014-12-31 --hours 8
-kuva hunt C:\Pictures\boat.jpg --from 2012-01-01 --to 2016-12-31 --hours 8 --max-results 300
+.venv\Scripts\python -m kuva crawl https://example.com/gallery --hours 8 --depth 4 --max-disk-mb 5000
+.venv\Scripts\python -m kuva crawl example.com --wayback-from 2010-01-01 --wayback-to 2014-12-31 --hours 8
+.venv\Scripts\python -m kuva hunt C:\Pictures\boat.jpg --from 2012-01-01 --to 2016-12-31 --hours 8 --max-results 300
 ```
 
 ## Using it
