@@ -13,8 +13,16 @@ full image and the page it came from.
   staying on those sites or wandering to other sites.
 - **Polite by default:** obeys robots.txt (including Crawl-delay), waits between
   requests to the same site, never logs in or tries to get around blocks.
-- **Fingerprints:** CLIP for "looks similar" and a perceptual hash for "the same
-  picture, maybe resized or recompressed". Exact copies are labelled *same image*.
+- **Fingerprints:** CLIP for what a picture shows (and for matching words),
+  DINOv2 for how it looks, and two perceptual hashes (tried on several crops and
+  mirrored) for "the same picture, cropped, resized, recoloured or recompressed".
+  Copies are labelled *same picture*. Images indexed before version 0.5 get the
+  DINOv2 fingerprint in the background from their thumbnails the first time the new
+  version starts; the top bar shows how many are left.
+- **Crop:** drag a box on your search picture to search for only that part. Hunts
+  use the same box.
+- **Best-first hunting:** links on pages whose pictures came close are followed
+  first, and a site with 40 pages and nothing close is dropped as a dead end.
 - **Dates:** each image gets the date its page says it was published (article
   metadata, JSON-LD, `<time>`); otherwise the server's Last-Modified date, shown
   as approximate.

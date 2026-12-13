@@ -40,6 +40,9 @@ class Settings:
     # CLIP model. ViT-L-14 fits comfortably on a 10 GB RTX 3080.
     clip_model: str = "ViT-L-14"
     clip_pretrained: str = "laion2b_s32b_b82k"
+    # Visual fingerprint (DINOv2) used next to CLIP when matching pictures.
+    use_visual: bool = True
+    visual_model: str = "vit_base_patch14_dinov2.lvd142m"
     # Optional SerpApi key, used only for choosing start points (stage 3).
     serpapi_key: str = ""
     # Optional keys for more start-point sources. Free sources need none.

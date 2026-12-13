@@ -25,9 +25,11 @@ from .config import Settings
 from .db import Database
 from .dates import parse_date
 from .embed import Embedder
+from .match import (FINGERPRINT_VERSION, Fingerprint, dhash_hex, hashes_to_arrays, hex_to_int, near_copies,
+                    picture_score)
 from .extract import FoundImage, PageInfo, expand_seed, looks_like_feed, parse_feed, parse_page
 from .search import blend
-from .storage import ThumbStore, enforce_cap, hash_distance, perceptual_hash
+from .storage import ThumbStore, enforce_cap, perceptual_hash
 from .wayback import (ARCHIVE_BACKOFF_S, ARCHIVE_DELAY_S, ARCHIVE_HOST, archived_url, cdx_query_url,
                       is_archive_url, parse_archive_url, parse_cdx)
 
@@ -38,12 +40,30 @@ Image.MAX_IMAGE_PIXELS = 80_000_000
 
 @dataclass
 class Target:
-    vector: np.ndarray | None = None        # the picture
+    vector: np.ndarray | None = None        # the picture (CLIP)
     phash: str | None = None
     threshold: float = 0.8
     text_vector: np.ndarray | None = None   # the words, if any
     image_weight: float = 0.5
     exact_distance: int = 8
+    fp: Fingerprint | None = None           # the picture's full fingerprint (CLIP, DINOv2, hashes)
+
+    def fingerprint(self) -> Fingerprint | None:
+        if self.fp is not None:
+            return self.fp
+        if self.vector is None and not self.phash:
+            return None
+        return Fingerprint(clip=self.vector, phash=self.phash,
+                           phashes=[hex_to_int(self.phash)] if self.phash else [])
+
+
+# Best-first crawling: after this many pages on one site without a single close match,
+# and nothing even nearly close, Kuva stops following that site's links.
+PRUNE_AFTER_PAGES = 40
+PRUNE_MARGIN = 0.12
+# How strongly a page's best score moves its links forward (in link-depth units).
+LINK_SCORE_WEIGHT = 5.0
+NEUTRAL_SCORE = 0.65
 
 
 @dataclass
@@ -85,6 +105,7 @@ class CrawlStatus:
     throttled: int = 0
     current: str | None = None
     start_info: dict | None = None
+    pruned_sites: int = 0            # sites dropped as dead ends during a hunt
     match_ids: list[int] = field(default_factory=list)
     good_hosts: dict[str, int] = field(default_factory=dict)
 
@@ -211,7 +232,13 @@ class Crawler:
 
     # ---- images -----------------------------------------------------------
 
-    async def _process_images(self, client, page, job: CrawlJob, budget_bytes: float | None) -> int:
+    async def _process_images(self, client, page, job: CrawlJob,
+                              budget_bytes: float | None) -> tuple[int, float | None]:
+        """Fetch, fingerprint and store a page's pictures.
+
+        Returns (new matches, best score on the page, or None if it had no new pictures);
+        the score steers the crawl.
+        """
         loaded = []
         for found in page.images:
             if self._cancel.is_set() or self.db.has_image(found.url):
@@ -231,36 +258,53 @@ class Crawler:
                 published, source = lm, "last-modified"
             loaded.append((found, im, published, source))
         if not loaded:
-            return 0
+            return 0, None
 
+        ims = [x[1] for x in loaded]
         async with self._embed_lock:
-            vecs = await asyncio.to_thread(self.embedder.embed_images, [x[1] for x in loaded])
+            vecs = await asyncio.to_thread(self.embedder.embed_images, ims)
+            visual = None
+            if hasattr(self.embedder, "embed_visual"):
+                visual = await asyncio.to_thread(self.embedder.embed_visual, ims)
+
+        t = job.target
+        fp = t.fingerprint() if t else None
+        scores = np.zeros(len(loaded), dtype=np.float32)
+        near = np.zeros(len(loaded), dtype=bool)
+        phashes = [perceptual_hash(im) for im in ims]
+        dhashes = [dhash_hex(im) for im in ims]
+        if t:
+            vis_sims = None
+            if fp is not None and fp.visual is not None and visual is not None and visual.shape[1] == len(fp.visual):
+                vis_sims = visual @ fp.visual
+            pic = picture_score(vecs @ fp.clip, vis_sims) if fp is not None and fp.clip is not None else None
+            sim = blend(pic, vecs @ t.text_vector if t.text_vector is not None else None, t.image_weight)
+            if sim is not None:
+                scores = np.asarray(sim, dtype=np.float32)
+            if fp is not None:
+                near = near_copies(fp, *hashes_to_arrays(phashes), *hashes_to_arrays(dhashes),
+                                   t.exact_distance, vis_sims)
 
         new_matches = 0
         host = urlparse(page.url).netloc
-        for (found, im, published, source), vec in zip(loaded, vecs):
-            phash = perceptual_hash(im)
+        for i, ((found, im, published, source), vec) in enumerate(zip(loaded, vecs)):
             rel, nbytes = self.thumbs.save(found.url, im)
             img_id = self.db.add_image(
                 url=found.url, page_url=page.url, page_title=page.title, alt=found.alt,
-                width=im.width, height=im.height, phash=phash, embedding=vec,
+                width=im.width, height=im.height, phash=phashes[i], embedding=vec,
                 published=published, date_source=source, thumb_path=rel, nbytes=nbytes,
+                visual=visual[i] if visual is not None else None, dhash=dhashes[i],
+                fp_version=FINGERPRINT_VERSION if visual is not None else 0,
             )
             self.status.images += 1
-            self.status.disk_bytes += nbytes + len(vec) * 2
-            t = job.target
-            if t and img_id:
-                exact = bool(t.phash) and hash_distance(t.phash, phash) <= t.exact_distance
-                sim = blend(float(vec @ t.vector) if t.vector is not None else None,
-                            float(vec @ t.text_vector) if t.text_vector is not None else None,
-                            t.image_weight)
-                sim = float(sim) if sim is not None else 0.0
-                if exact or sim >= t.threshold:
-                    self.status.matches += 1
-                    self.status.match_ids.append(img_id)
-                    self.status.good_hosts[host] = self.status.good_hosts.get(host, 0) + 1
-                    new_matches += 1
-        return new_matches
+            self.status.disk_bytes += nbytes + len(vec) * 2 + (visual.shape[1] * 2 if visual is not None else 0)
+            if t and img_id and (near[i] or scores[i] >= t.threshold):
+                self.status.matches += 1
+                self.status.match_ids.append(img_id)
+                self.status.good_hosts[host] = self.status.good_hosts.get(host, 0) + 1
+                new_matches += 1
+        best = 1.0 if near.any() else float(scores.max())
+        return new_matches, best
 
     # ---- main loop --------------------------------------------------------
 
@@ -334,33 +378,49 @@ class Crawler:
                     for img in page.images:
                         img.url = archived_url(ts, img.url, "im_")
                     page.links = []  # the archive's own listing decides which captures to visit
-                await self._process_images(client, page, job, job.max_disk_mb)
-                if depth >= job.max_depth:
-                    return
-                for link in page.links:
-                    if link in queued:
-                        continue
-                    lhost = urlparse(link).netloc
-                    if not job.follow_other_sites and lhost not in seed_hosts:
-                        continue
-                    # Steering: hosts that produced matches are explored first.
-                    bonus = min(self.status.good_hosts.get(lhost, 0), 20) * 0.5
-                    queued.add(link)
-                    async with cond:
-                        heapq.heappush(frontier, (depth + 1 - bonus, next(counter), link, depth + 1))
-                        cond.notify()
+                _, best = await self._process_images(client, page, job, job.max_disk_mb)
+                note_host(url, best)
+                if depth < job.max_depth:
+                    await queue_links(page.links, depth, best)
 
-            async def queue_links(links: list[str], depth: int) -> None:
+            # ---- best-first: which links to follow first, and which sites to give up on
+            host_pages: dict[str, int] = defaultdict(int)
+            host_best: dict[str, float] = defaultdict(float)
+            pruned: set[str] = set()
+
+            def note_host(url: str, best: float | None) -> None:
+                if job.target is None or best is None:
+                    return
+                h = urlparse(url).netloc
+                host_pages[h] += 1
+                host_best[h] = max(host_best[h], best)
+                if (h not in pruned and host_pages[h] >= PRUNE_AFTER_PAGES and not self.status.good_hosts.get(h)
+                        and host_best[h] < job.target.threshold - PRUNE_MARGIN):
+                    pruned.add(h)
+                    self.status.pruned_sites += 1
+
+            def priority(depth: int, best: float | None, lhost: str) -> float:
+                # Lower is sooner. Links from pages whose pictures came close go first;
+                # sites that produced matches go first; deeper links go later.
+                bonus = min(self.status.good_hosts.get(lhost, 0), 20) * 0.5
+                if job.target is None:
+                    closeness = 0.0
+                else:  # a page without new pictures counts as middling
+                    closeness = LINK_SCORE_WEIGHT * (1.0 - (NEUTRAL_SCORE if best is None else best))
+                return depth + 1 + closeness - bonus
+
+            async def queue_links(links: list[str], depth: int, best: float | None = None) -> None:
                 for link in links:
                     if link in queued:
                         continue
                     lhost = urlparse(link).netloc
                     if not job.follow_other_sites and lhost not in seed_hosts:
                         continue
-                    bonus = min(self.status.good_hosts.get(lhost, 0), 20) * 0.5
+                    if lhost in pruned:
+                        continue
                     queued.add(link)
                     async with cond:
-                        heapq.heappush(frontier, (depth + 1 - bonus, next(counter), link, depth + 1))
+                        heapq.heappush(frontier, (priority(depth, best, lhost), next(counter), link, depth + 1))
                         cond.notify()
 
             async def handle_feed(r: httpx.Response, depth: int) -> None:
@@ -369,14 +429,18 @@ class Crawler:
                 except Exception:
                     self.status.errors += 1
                     return
+                best_any = None
                 for post in posts:
                     if post.published:
                         known_dates.setdefault(post.url, post.published)
                     if self._stop_reason(job, deadline):
                         return
-                    await self._process_images(client, post, job, job.max_disk_mb)
-                if depth < job.max_depth:
-                    await queue_links([p.url for p in posts], depth)
+                    _, best = await self._process_images(client, post, job, job.max_disk_mb)
+                    if best is not None:
+                        best_any = best if best_any is None else max(best_any, best)
+                    if depth < job.max_depth:
+                        await queue_links([post.url], depth, best)
+                note_host(str(r.url), best_any)
 
             async def add_direct() -> None:
                 """Pictures handed over by a source: fetch, fingerprint and match them."""

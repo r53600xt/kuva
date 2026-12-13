@@ -56,6 +56,9 @@
   .pager button:disabled { opacity:.4; cursor:default; }
   .pager input { width:70px; text-align:center; }
   .hint { color:var(--muted); font-size:13px; grid-column: 1 / -1; margin:0; }
+  .cropwrap { position:relative; display:inline-block; overflow:hidden; border-radius:4px; cursor:crosshair; touch-action:none; line-height:0; }
+  .cropwrap img { max-height:220px; max-width:320px; display:block; user-select:none; -webkit-user-drag:none; }
+  #cropBox { position:absolute; border:2px solid #fff; outline:1px solid rgba(0,0,0,.6); box-shadow:0 0 0 9999px rgba(0,0,0,.45); pointer-events:none; }
 </style>
 </head>
 <body>
@@ -73,20 +76,22 @@
   <section id="search" class="on">
     <form class="panel" id="searchForm">
       <div class="drop" id="drop">
-        <img id="preview" hidden alt="">
-        <div><b>Choose an image</b> or drop it here.<br><span class="status">Leave empty to search by words only.</span></div>
+        <div class="cropwrap" id="cropWrap" hidden><img id="preview" alt="" draggable="false"><div id="cropBox" hidden></div></div>
+        <div><b>Choose an image</b> or drop it here.<br><span class="status" id="dropHint">Leave empty to search by words only.</span></div>
+        <button class="secondary" type="button" id="clearCrop" hidden>Use the whole image</button>
         <button class="secondary" type="button" id="clearImg" hidden>Remove image</button>
+        <input type="hidden" name="crop" id="cropInput">
         <input type="file" id="file" name="image" accept="image/*" hidden>
       </div>
       <label>Describe in words (works with or without an image)<input name="words" placeholder="red barn in snow"></label>
-      <label>Image ↔ words balance <span class="status" id="weightLabel">50% image, 50% words</span>
-        <input type="range" name="image_weight" min="0" max="100" value="50" id="weight"></label>
+      <label>Image ↔ words balance <span class="status" id="weightLabel">80% image, 20% words</span>
+        <input type="range" name="image_weight" min="0" max="100" value="80" id="weight"></label>
       <label>Must contain (exact word in alt text, title or address)<input name="keyword"></label>
       <label>Posted online from<input type="date" name="date_from"></label>
       <label>Posted online to<input type="date" name="date_to"></label>
       <label>Number of results (empty = all)<input type="number" name="limit" min="1" placeholder="all"></label>
       <label class="check"><input type="checkbox" name="include_undated" checked> Include images with no known date</label>
-      <label class="check"><input type="checkbox" name="similar_only"> Only close matches (above the similarity setting)</label>
+      <label class="check"><input type="checkbox" name="similar_only" checked> Only close matches (above the similarity setting)</label>
       <div class="actions">
         <button class="primary" type="submit">Search</button>
         <button class="secondary" type="button" id="huntBtn" hidden>Hunt for more on the web…</button>
@@ -168,9 +173,33 @@ drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); if (e.da
 file.onchange = showPreview;
 function showPreview() {
   const f = file.files[0]; const p = $("#preview");
-  if (f) { p.src = URL.createObjectURL(f); p.hidden = false; } else { p.hidden = true; }
+  if (f) p.src = URL.createObjectURL(f);
+  $("#cropWrap").hidden = !f;
   $("#clearImg").hidden = !f;
+  $("#dropHint").textContent = f ? "Drag on the picture to search only part of it." : "Leave empty to search by words only.";
+  crop = null; drawCrop();
 }
+
+// ---- crop box: drag on the preview to search for only that part of the picture
+let crop = null, dragFrom = null;
+const wrap = $("#cropWrap"), clamp = v => Math.min(1, Math.max(0, v));
+function relPos(e) { const r = $("#preview").getBoundingClientRect();
+  return [clamp((e.clientX - r.left) / r.width), clamp((e.clientY - r.top) / r.height)]; }
+function drawCrop() {
+  const box = $("#cropBox");
+  box.hidden = !crop;
+  if (crop) Object.assign(box.style, { left: crop[0] * 100 + "%", top: crop[1] * 100 + "%",
+    width: (crop[2] - crop[0]) * 100 + "%", height: (crop[3] - crop[1]) * 100 + "%" });
+  $("#cropInput").value = crop ? crop.map(v => v.toFixed(4)).join(",") : "";
+  $("#clearCrop").hidden = !crop;
+}
+wrap.onclick = e => e.stopPropagation();
+wrap.onpointerdown = e => { e.preventDefault(); e.stopPropagation(); wrap.setPointerCapture(e.pointerId); dragFrom = relPos(e); };
+wrap.onpointermove = e => { if (!dragFrom) return; const [x, y] = relPos(e);
+  crop = [Math.min(dragFrom[0], x), Math.min(dragFrom[1], y), Math.max(dragFrom[0], x), Math.max(dragFrom[1], y)]; drawCrop(); };
+wrap.onpointerup = () => { if (!dragFrom) return; dragFrom = null;
+  if (crop && (crop[2] - crop[0] < 0.03 || crop[3] - crop[1] < 0.03)) crop = null; drawCrop(); };
+$("#clearCrop").onclick = e => { e.stopPropagation(); crop = null; drawCrop(); };
 $("#weight").oninput = e => { const v = Number(e.target.value);
   $("#weightLabel").textContent = `${v}% image, ${100 - v}% words`; };
 $("#clearImg").onclick = e => {
@@ -181,7 +210,7 @@ $("#clearImg").onclick = e => {
 
 function card(r) {
   const site = (() => { try { return new URL(r.page_url).hostname; } catch { return r.page_url; } })();
-  const tag = r.exact ? '<span class="tag exact">same image</span>'
+  const tag = r.exact ? '<span class="tag exact">same picture</span>'
             : (r.similarity != null ? `<span class="tag sim">${Math.round(r.similarity * 100)}% similar</span>` : "");
   const how = { "last-modified": " (approx.)", "wayback": " (archived)" }[r.date_source] || "";
   const date = r.published ? `${esc(r.published)}${how}` : "date unknown";
@@ -281,7 +310,7 @@ async function pollCrawl() {
   const mins = Math.round(s.elapsed_s / 60);
   $("#crawlStats").innerHTML = [
     ["Pages", s.pages], ["Archived pages", s.archived_pages], ["Images added", s.images], ["Matches", s.matches], ["Disk used (MB)", mb],
-    ["Blocked by robots.txt", s.blocked_by_robots], ["Asked to slow down", s.throttled], ["Errors", s.errors], ["Minutes", mins],
+    ["Blocked by robots.txt", s.blocked_by_robots], ["Dead-end sites skipped", s.pruned_sites || 0], ["Asked to slow down", s.throttled], ["Errors", s.errors], ["Minutes", mins],
   ].map(([k, v]) => `<div class="stat"><b>${Number(v).toLocaleString()}</b><span>${k}</span></div>`).join("");
   const si = s.start_info;
   $("#startInfo").textContent = si ? [
@@ -351,9 +380,14 @@ $("#settingsForm").onsubmit = async e => {
   if (r.ok) loadSettings();
 };
 
+let reindexTimer = null;
 async function refreshCount() {
   const d = await (await fetch("/api/settings")).json();
-  $("#indexed").textContent = `${d.indexed.toLocaleString()} images indexed`;
+  const ri = d.reindex || {};
+  $("#indexed").textContent = `${d.indexed.toLocaleString()} images indexed` +
+    (ri.running && ri.left ? ` · updating fingerprints of older images: ${ri.left.toLocaleString()} left` : "");
+  clearTimeout(reindexTimer);
+  if (ri.running) reindexTimer = setTimeout(refreshCount, 5000);
 }
 refreshCount(); pollCrawl(); runSearch(queryForm(), 0);
 </script>

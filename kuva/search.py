@@ -7,8 +7,8 @@ from dataclasses import asdict, dataclass
 
 import numpy as np
 
-from .db import Database
-from .storage import hash_distance
+from .db import Database, Matrix
+from .match import Fingerprint, hashes_to_arrays, hex_to_int, near_copies, picture_score
 
 
 # CLIP scores words against pictures on a lower scale than pictures against pictures
@@ -29,9 +29,19 @@ def blend(image_sims, text_sims, image_weight: float):
     return w * np.asarray(image_sims) + (1 - w) * text_sims
 
 
+def similarities(mat: np.ndarray, q: np.ndarray, chunk: int = 50_000) -> np.ndarray:
+    """mat @ q for a float16 matrix, in float32 chunks to keep memory low."""
+    q = q.astype(np.float32)
+    out = np.empty(len(mat), dtype=np.float32)
+    for i in range(0, len(mat), chunk):
+        out[i:i + chunk] = mat[i:i + chunk].astype(np.float32) @ q
+    return out
+
+
 @dataclass
 class Query:
-    vector: np.ndarray | None = None     # CLIP fingerprint of the query image
+    fp: Fingerprint | None = None        # the query image (CLIP, DINOv2, hashes)
+    vector: np.ndarray | None = None     # CLIP fingerprint of the query image (when fp is not given)
     text_vector: np.ndarray | None = None  # CLIP fingerprint of the query words
     image_weight: float = 0.5            # 1 = only the picture counts, 0 = only the words
     phash: str | None = None             # perceptual hash of the query image
@@ -70,14 +80,14 @@ class SearchIndex:
         self.exact_distance = exact_distance
         self._lock = threading.Lock()
         self._version = -1
-        self._ids = np.zeros(0, dtype=np.int64)
-        self._mat = np.zeros((0, 0), dtype=np.float32)
-        self._hashes: list[str] = []
+        self._m = Matrix.empty()
+        self._hash_arrays = None
 
     def _refresh(self) -> None:
         with self._lock:
             if self._version != self.db.version:
-                self._ids, self._mat, self._hashes = self.db.all_embeddings()
+                self._m = self.db.all_embeddings()
+                self._hash_arrays = (*hashes_to_arrays(self._m.phashes), *hashes_to_arrays(self._m.dhashes))
                 self._version = self.db.version
 
     def search(self, q: Query) -> list[Result]:
@@ -91,9 +101,13 @@ class SearchIndex:
         `q.limit` caps the total number of results (None means no cap).
         """
         self._refresh()
-        ids, mat, hashes = self._ids, self._mat, self._hashes
+        m = self._m
+        ids = m.ids
         if len(ids) == 0:
             return [], 0
+        fp = q.fp
+        if fp is None and (q.vector is not None or q.phash):
+            fp = Fingerprint(clip=q.vector, phash=q.phash, phashes=[hex_to_int(q.phash)] if q.phash else [])
 
         mask = np.ones(len(ids), dtype=bool)
         words = (q.keyword or "").lower().split()
@@ -101,19 +115,24 @@ class SearchIndex:
             allowed = self.db.filter_ids(words, q.date_from, q.date_to, q.include_undated)
             mask &= np.isin(ids, allowed)
 
-        ranked = q.vector is not None or q.text_vector is not None
-        sims = blend(mat @ q.vector.astype(np.float32) if q.vector is not None else None,
-                     mat @ q.text_vector.astype(np.float32) if q.text_vector is not None else None,
+        has_picture = fp is not None and fp.clip is not None
+        ranked = has_picture or q.text_vector is not None
+        visual_sims = None
+        if has_picture and fp.visual is not None and m.visual is not None and m.visual.shape[1] == len(fp.visual):
+            visual_sims = similarities(m.visual, fp.visual)  # NaN for images not re-indexed yet
+        picture = picture_score(similarities(m.clip, fp.clip), visual_sims) if has_picture else None
+        sims = blend(picture, similarities(m.clip, q.text_vector) if q.text_vector is not None else None,
                      q.image_weight)
         if sims is None:
             sims = np.zeros(len(ids), np.float32)
+        sims = np.asarray(sims, dtype=np.float32)
         exact = np.zeros(len(ids), dtype=bool)
-        if q.phash:
-            exact = np.array([hash_distance(q.phash, h) <= self.exact_distance for h in hashes])
+        if fp is not None and (fp.phashes or fp.dhashes or visual_sims is not None):
+            exact = near_copies(fp, *self._hash_arrays, self.exact_distance, visual_sims)
         if ranked and q.min_similarity > 0:
             mask &= exact | (sims >= q.min_similarity)
 
-        if ranked or q.phash:
+        if ranked or exact.any():
             # Exact copies first, then by similarity.
             order = np.argsort(-(sims + exact.astype(np.float32) * 10.0), kind="stable")
         else:

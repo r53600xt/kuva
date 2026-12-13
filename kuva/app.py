@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import io
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel
 
 from .config import Settings
@@ -18,7 +19,8 @@ from .db import Database
 from .embed import Embedder, load_embedder
 from .search import Query, SearchIndex
 from .seeds import find_start_points
-from .storage import ThumbStore, perceptual_hash
+from .match import FINGERPRINT_VERSION, dhash_hex, fingerprint
+from .storage import ThumbStore
 
 STATIC = Path(__file__).parent / "static"
 
@@ -36,19 +38,76 @@ class Kuva:
         self.crawler = Crawler(self.db, self.thumbs, self.embedder, self.settings)
         self.crawl_task: asyncio.Task | None = None
 
-    def query_from(self, image_bytes: bytes | None, words: str | None):
-        vector, text_vector, phash, im = None, None, None, None
+        self.reindex = {"left": 0, "done": 0, "running": False}
+
+    def query_from(self, image_bytes: bytes | None, words: str | None, crop: str | None = None):
+        """Fingerprint the search image (cropped to the chosen box, if any) and the words."""
+        fp, text_vector, im = None, None, None
         if image_bytes:
             try:
                 im = Image.open(io.BytesIO(image_bytes))
                 im.load()
             except (UnidentifiedImageError, OSError):
                 raise HTTPException(400, "That file isn't an image Kuva can read.")
-            vector = self.embedder.embed_images([im])[0]
-            phash = perceptual_hash(im)
+            im = ImageOps.exif_transpose(im).convert("RGB")
+            im = crop_to(im, crop)
+            fp = fingerprint(self.embedder, im)
         if words:
             text_vector = self.embedder.embed_text(words)
-        return vector, text_vector, phash, im
+        return fp, text_vector, im
+
+    async def update_old_fingerprints(self, batch: int = 64) -> None:
+        """Give images indexed before 0.5 the visual fingerprint and second hash.
+
+        Works from the stored thumbnails, so nothing is downloaded again. Runs in the
+        background; search works meanwhile and uses CLIP alone for images not done yet.
+        """
+        if not hasattr(self.embedder, "embed_visual"):
+            return
+        probe = self.embedder.embed_visual([Image.new("RGB", (32, 32))])
+        if probe is None:
+            return
+        st = self.reindex
+        st.update(left=self.db.count_outdated(FINGERPRINT_VERSION), done=0, running=True)
+        try:
+            while True:
+                rows = self.db.outdated(FINGERPRINT_VERSION, batch)
+                if not rows:
+                    break
+                ims, keep, updates = [], [], []
+                for img_id, rel in rows:
+                    try:
+                        im = Image.open(self.thumbs.root / rel)
+                        im.load()
+                        ims.append(im.convert("RGB"))
+                        keep.append(img_id)
+                    except (OSError, UnidentifiedImageError):
+                        updates.append((img_id, None, None))  # no thumbnail: leave it on CLIP alone
+                if ims:
+                    async with self.crawler._embed_lock:
+                        vis = await asyncio.to_thread(self.embedder.embed_visual, ims)
+                    dh = [dhash_hex(im) for im in ims]
+                    updates += [(i, v, d) for i, v, d in zip(keep, vis, dh)]
+                await asyncio.to_thread(self.db.update_fingerprints, updates, FINGERPRINT_VERSION)
+                st["done"] += len(rows)
+                st["left"] = max(0, st["left"] - len(rows))
+        finally:
+            st["running"] = False
+
+
+def crop_to(im: Image.Image, crop: str | None) -> Image.Image:
+    """Crop to a box given as fractions "left,top,right,bottom" (0–1). Ignores bad input."""
+    if not crop:
+        return im
+    try:
+        x0, y0, x1, y1 = (min(1.0, max(0.0, float(v))) for v in crop.split(","))
+    except ValueError:
+        return im
+    if x1 - x0 < 0.02 or y1 - y0 < 0.02:
+        return im
+    w, h = im.size
+    box = (int(x0 * w), int(y0 * h), max(int(x1 * w), int(x0 * w) + 1), max(int(y1 * h), int(y0 * h) + 1))
+    return im.crop(box)
 
 
 class CrawlRequest(BaseModel):
@@ -66,7 +125,13 @@ class CrawlRequest(BaseModel):
 
 
 def create_app(kuva: Kuva) -> FastAPI:
-    app = FastAPI(title="Kuva")
+    @asynccontextmanager
+    async def lifespan(_app):
+        task = asyncio.create_task(kuva.update_old_fingerprints())
+        yield
+        task.cancel()
+
+    app = FastAPI(title="Kuva", lifespan=lifespan)
     app.mount("/thumbs", StaticFiles(directory=kuva.thumbs.root), name="thumbs")
     pending_target: dict = {}
 
@@ -86,16 +151,17 @@ def create_app(kuva: Kuva) -> FastAPI:
         date_to: str = Form(""),
         include_undated: bool = Form(True),
         limit: str = Form(""),
-        similar_only: bool = Form(False),
+        similar_only: bool = Form(True),
         offset: int = Form(0),
-        image_weight: float = Form(50),
+        image_weight: float = Form(80),
         page_size: int = Form(200),
+        crop: str = Form(""),
     ):
         data = await image.read() if image and image.filename else None
-        vector, text_vector, phash, im = await asyncio.to_thread(kuva.query_from, data, words.strip() or None)
+        fp, text_vector, im = await asyncio.to_thread(kuva.query_from, data, words.strip() or None, crop or None)
         weight = min(100.0, max(0.0, image_weight)) / 100
         q = Query(
-            vector=vector, text_vector=text_vector, image_weight=weight, phash=phash,
+            fp=fp, text_vector=text_vector, image_weight=weight,
             keyword=keyword.strip() or None,
             date_from=date_from or None, date_to=date_to or None,
             include_undated=include_undated, limit=int(limit) if limit.strip().isdigit() and int(limit) > 0 else None,
@@ -105,11 +171,11 @@ def create_app(kuva: Kuva) -> FastAPI:
         results, total = await asyncio.to_thread(kuva.index.search_page, q, max(0, offset), page_size)
         out = {"count": len(results), "total": total, "offset": offset, "page_size": page_size,
                "indexed": kuva.db.count(), "results": [r.to_dict() for r in results]}
-        if vector is None and text_vector is None:
+        if fp is None and text_vector is None:
             return out  # browsing or filtering only: keep the last hunt target
         # Remember the query so "hunt for more" can use it as the crawl target.
         pending_target.clear()
-        pending_target.update(vector=vector, text_vector=text_vector, image_weight=weight, phash=phash, image=im, words=words.strip() or None,
+        pending_target.update(fp=fp, text_vector=text_vector, image_weight=weight, image=im, words=words.strip() or None,
                               keyword=keyword.strip() or None, date_from=date_from or None,
                               date_to=date_to or None)
         return out
@@ -121,13 +187,14 @@ def create_app(kuva: Kuva) -> FastAPI:
         seeds = [s.strip() for s in req.seeds if s.strip()]
         seeds = [s if s.startswith(("http://", "https://")) else "https://" + s for s in seeds]
         auto = not seeds
-        has_target = pending_target.get("vector") is not None or pending_target.get("text_vector") is not None
+        has_target = pending_target.get("fp") is not None or pending_target.get("text_vector") is not None
         if auto and not (use_last_search and has_target):
             raise HTTPException(400, "Give start addresses, or run a search first and tick "
                                      "'Hunt for my last search image' so Kuva can pick start points itself.")
         target = None
         if use_last_search and has_target:
-            target = Target(vector=pending_target.get("vector"), phash=pending_target.get("phash"),
+            fp = pending_target.get("fp")
+            target = Target(fp=fp, vector=fp.clip if fp else None, phash=fp.phash if fp else None,
                             text_vector=pending_target.get("text_vector"),
                             image_weight=pending_target.get("image_weight", 0.5),
                             threshold=kuva.settings.similarity_threshold,
@@ -202,7 +269,7 @@ def create_app(kuva: Kuva) -> FastAPI:
     @app.get("/api/settings")
     def get_settings():
         return {"settings": kuva.settings.public_dict(), "index_mb": round(kuva.db.total_bytes() / 1e6, 1),
-                "indexed": kuva.db.count()}
+                "indexed": kuva.db.count(), "reindex": dict(kuva.reindex)}
 
     @app.post("/api/settings")
     def set_settings(values: dict):
