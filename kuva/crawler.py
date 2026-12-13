@@ -27,6 +27,8 @@ from .dates import parse_date
 from .embed import Embedder
 from .extract import parse_page
 from .storage import ThumbStore, enforce_cap, hash_distance, perceptual_hash
+from .wayback import (ARCHIVE_BACKOFF_S, ARCHIVE_DELAY_S, ARCHIVE_HOST, archived_url, cdx_query_url,
+                      is_archive_url, parse_archive_url, parse_cdx)
 
 MAX_PAGE_BYTES = 5_000_000
 MAX_IMAGE_BYTES = 15_000_000
@@ -52,6 +54,11 @@ class CrawlJob:
     max_results: int | None = None
     max_disk_mb: float | None = None
     target: Target | None = None
+    # Internet Archive: also crawl archived copies of the start sites from this date range.
+    use_wayback: bool = False
+    wayback_from: str | None = None   # ISO date
+    wayback_to: str | None = None     # ISO date
+    wayback_pages_per_site: int = 2000
 
 
 @dataclass
@@ -65,6 +72,8 @@ class CrawlStatus:
     disk_bytes: int = 0
     errors: int = 0
     blocked_by_robots: int = 0
+    archived_pages: int = 0
+    throttled: int = 0
     current: str | None = None
     match_ids: list[int] = field(default_factory=list)
     good_hosts: dict[str, int] = field(default_factory=dict)
@@ -100,7 +109,10 @@ class Crawler:
     async def _wait_turn(self, host: str) -> None:
         lock = self._host_locks[host]
         async with lock:
-            delay = self._host_delay.get(host, self.settings.per_host_delay_s)
+            default = self.settings.per_host_delay_s
+            if host == ARCHIVE_HOST:
+                default = max(default, ARCHIVE_DELAY_S)
+            delay = self._host_delay.get(host, default)
             now = time.monotonic()
             wait = self._host_next[host] - now
             if wait > 0:
@@ -134,9 +146,13 @@ class Crawler:
         if not await self._allowed(client, url):
             self.status.blocked_by_robots += 1
             return None
-        await self._wait_turn(urlparse(url).netloc)
+        host = urlparse(url).netloc
+        await self._wait_turn(host)
         try:
             async with client.stream("GET", url) as r:
+                if r.status_code in (429, 503):
+                    self._back_off(host, r.headers.get("retry-after"))
+                    return None
                 if r.status_code != 200:
                     return None
                 chunks, size = [], 0
@@ -150,6 +166,29 @@ class Crawler:
         except (httpx.HTTPError, UnicodeError):
             self.status.errors += 1
             return None
+
+    def _back_off(self, host: str, retry_after: str | None) -> None:
+        """The site asked us to slow down: pause all requests to it for a while."""
+        self.status.throttled += 1
+        try:
+            wait = float(retry_after) if retry_after else 0.0
+        except ValueError:
+            wait = 0.0
+        wait = max(wait, ARCHIVE_BACKOFF_S if host == ARCHIVE_HOST else 60.0)
+        self._host_next[host] = max(self._host_next[host], time.monotonic() + wait)
+
+    async def _wayback_captures(self, client: httpx.AsyncClient, job: CrawlJob) -> list[str]:
+        urls: list[str] = []
+        for seed in job.seeds:
+            q = cdx_query_url(seed, job.wayback_from, job.wayback_to, job.wayback_pages_per_site)
+            r = await self._get(client, q, MAX_PAGE_BYTES * 4)
+            if r is None:
+                continue
+            try:
+                urls.extend(c.raw_url for c in parse_cdx(r.json()))
+            except ValueError:
+                self.status.errors += 1
+        return urls
 
     # ---- images -----------------------------------------------------------
 
@@ -168,7 +207,7 @@ class Crawler:
                 continue
             if min(im.size) < self.settings.min_image_side:
                 continue
-            published, source = page.published, "page" if page.published else None
+            published, source = page.published, getattr(page, "date_source", None) or ("page" if page.published else None)
             if not published and (lm := parse_date(r.headers.get("last-modified"))):
                 published, source = lm, "last-modified"
             loaded.append((found, im, published, source))
@@ -229,6 +268,7 @@ class Crawler:
             queued.add(s)
         in_flight = 0
         cond = asyncio.Condition()
+        wayback_pending = job.use_wayback
 
         headers = {"User-Agent": self.settings.user_agent}
         async with httpx.AsyncClient(headers=headers, follow_redirects=True, timeout=20.0,
@@ -241,11 +281,26 @@ class Crawler:
                 self.status.pages += 1
                 if r is None or "html" not in r.headers.get("content-type", ""):
                     return
+                archived = parse_archive_url(url) if is_archive_url(url) else None
                 try:
-                    page = parse_page(r.text, str(r.url))
+                    page = parse_page(r.text, archived[1] if archived else str(r.url))
                 except Exception:  # malformed HTML should never stop a night's crawl
                     self.status.errors += 1
                     return
+                if archived:
+                    ts, original = archived
+                    self.status.archived_pages += 1
+                    capture_date = f"{ts[0:4]}-{ts[4:6]}-{ts[6:8]}"
+                    # The capture proves the page was online by then; the page's own
+                    # date is better when it is earlier.
+                    if page.published and page.published <= capture_date:
+                        page.date_source = "page"
+                    else:
+                        page.published, page.date_source = capture_date, "wayback"
+                    page.url = archived_url(ts, original)
+                    for img in page.images:
+                        img.url = archived_url(ts, img.url, "im_")
+                    page.links = []  # the archive's own listing decides which captures to visit
                 await self._process_images(client, page, job, job.max_disk_mb)
                 if depth >= job.max_depth:
                     return
@@ -262,13 +317,29 @@ class Crawler:
                         heapq.heappush(frontier, (depth + 1 - bonus, next(counter), link, depth + 1))
                         cond.notify()
 
+            async def add_wayback() -> None:
+                nonlocal wayback_pending
+                try:
+                    for u in await self._wayback_captures(client, job):
+                        if u not in queued:
+                            queued.add(u)
+                            async with cond:
+                                heapq.heappush(frontier, (0.5, next(counter), u, job.max_depth))
+                                cond.notify()
+                finally:
+                    async with cond:
+                        wayback_pending = False
+                        cond.notify_all()
+
             async def worker() -> None:
                 nonlocal in_flight
                 while True:
                     async with cond:
-                        while not frontier and in_flight > 0 and not self._stop_reason(job, deadline):
+                        while (not frontier and (in_flight > 0 or wayback_pending)
+                               and not self._stop_reason(job, deadline)):
                             await cond.wait()
-                        if self._stop_reason(job, deadline) or (not frontier and in_flight == 0):
+                        if self._stop_reason(job, deadline) or (not frontier and in_flight == 0
+                                                                 and not wayback_pending):
                             cond.notify_all()
                             return
                         _, _, url, depth = heapq.heappop(frontier)
@@ -282,7 +353,10 @@ class Crawler:
                             cond.notify_all()
 
             try:
-                await asyncio.gather(*(worker() for _ in range(max(1, self.settings.max_concurrency))))
+                tasks = [worker() for _ in range(max(1, self.settings.max_concurrency))]
+                if job.use_wayback:
+                    tasks.append(add_wayback())
+                await asyncio.gather(*tasks)
                 reason = self._stop_reason(job, deadline) or "nothing left to crawl"
                 self.status.state = "cancelled" if reason == "cancelled" else "finished"
                 self.status.stop_reason = reason

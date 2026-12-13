@@ -7,7 +7,7 @@ collection by image or by words, filtered by when an image was posted online.
 Everything runs on your own PC. Results show as a thumbnail grid that links to the
 full image and the page it came from.
 
-## What works in this version (stage 1)
+## What works so far
 
 - **Crawl** start addresses you give it, following links as deep as you allow,
   staying on those sites or wandering to other sites.
@@ -26,9 +26,17 @@ full image and the page it came from.
 - **Settings page:** shared index size limit (least recently used images are removed
   first when it is exceeded), similarity threshold, crawl politeness and more.
 
-Coming next: Internet Archive crawling for date ranges (stage 2) and automatic start
-points using image descriptions, Common Crawl, Wikimedia Commons and SerpApi
-(stage 3).
+- **Internet Archive (stage 2):** tick *Also crawl Internet Archive copies* and pick
+  a date range. Kuva lists the archived pages of your start sites from that period,
+  fetches them and their images from the archive, and dates each image by its capture
+  date (shown as *archived*), or by the page's own date when that is earlier. Images
+  that have vanished from the live web can still be found this way. The archive only
+  allows about 13 requests a minute, so this part is slow: roughly 6,000 pages and
+  images per night. If the archive asks Kuva to slow down, it pauses for about 5 minutes.
+- Any site that answers "too many requests" is paused automatically.
+
+Coming next: automatic start points using image descriptions, Common Crawl,
+Wikimedia Commons and SerpApi (stage 3).
 
 ## Setup on Windows
 
@@ -72,6 +80,7 @@ You can also crawl from the command line without the app:
 
 ```powershell
 kuva crawl https://example.com/gallery --hours 8 --depth 4 --max-disk-mb 5000
+kuva crawl example.com --wayback-from 2010-01-01 --wayback-to 2014-12-31 --hours 8
 ```
 
 ## Using it

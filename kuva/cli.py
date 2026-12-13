@@ -26,6 +26,9 @@ def main(argv: list[str] | None = None) -> None:
     c.add_argument("--depth", type=int, default=3)
     c.add_argument("--other-sites", action="store_true", help="follow links to other websites")
     c.add_argument("--max-disk-mb", type=float, default=None)
+    c.add_argument("--wayback", action="store_true", help="also crawl Internet Archive copies of the sites")
+    c.add_argument("--wayback-from", default=None, help="archive date range start, YYYY-MM-DD")
+    c.add_argument("--wayback-to", default=None, help="archive date range end, YYYY-MM-DD")
 
     args = p.parse_args(argv)
 
@@ -47,13 +50,16 @@ def main(argv: list[str] | None = None) -> None:
 
         seeds = [x if x.startswith(("http://", "https://")) else "https://" + x for x in args.seeds]
         job = CrawlJob(seeds=seeds, max_pages=args.max_pages, max_hours=args.hours, max_depth=args.depth,
-                       follow_other_sites=args.other_sites, max_disk_mb=args.max_disk_mb)
+                       follow_other_sites=args.other_sites, max_disk_mb=args.max_disk_mb,
+                       use_wayback=args.wayback or bool(args.wayback_from or args.wayback_to),
+                       wayback_from=args.wayback_from, wayback_to=args.wayback_to)
 
         async def run():
             task = asyncio.create_task(kuva.crawler.run(job))
             while not task.done():
                 st = kuva.crawler.status
-                print(f"\rpages {st.pages}  images {st.images}  errors {st.errors}", end="", flush=True)
+                print(f"\rpages {st.pages} (archived {st.archived_pages})  images {st.images}  errors {st.errors}",
+                      end="", flush=True)
                 await asyncio.sleep(2)
             st = task.result()
             print(f"\nDone: {st.stop_reason}. {st.pages} pages, {st.images} images added.")
